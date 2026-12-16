@@ -91,3 +91,7 @@ assets/icon.ico    Icône (régénérée par `cargo test export_icon -- --ignore
 Les seuls blocs `unsafe` sont des appels Win32 dans `platform.rs` (instance unique, boucle de messages de la zone de notification) et `media.rs` (initialisation WinRT), commentés un par un.
 
 `RADIO_FX_DEMO=1` anime les vumètres sans audio, pratique pour travailler l'interface.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).
