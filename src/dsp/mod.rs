@@ -1,19 +1,22 @@
 //! Chaîne de traitement « radio FM » :
-//! passe-haut 30 Hz → EQ → drive → compression 3 bandes → largeur stéréo → limiteur.
+//! passe-haut 30 Hz → EQ → AGC → drive → compression 5 bandes → largeur stéréo
+//! → clipper doux → limiteur avec anticipation → volume de sortie.
 
 pub mod biquad;
 pub mod dynamics;
+pub mod resampler;
 
 use biquad::{Biquad, Coeffs};
-use dynamics::{db_to_lin, time_coeff, Compressor, Limiter};
+use dynamics::{db_to_lin, soft_clip, time_coeff, Agc, Compressor, Limiter};
 
-use crate::params::{Meters, Params, SPECTRUM_BANDS};
+use crate::params::{Meters, Params, COMP_BANDS, SPECTRUM_BANDS};
 use std::sync::atomic::Ordering;
 
-/// Fréquences de coupure entre les bandes graves / médiums / aigus.
-const XOVER_LOW: f32 = 200.0;
-const XOVER_HIGH: f32 = 3_000.0;
+/// Fréquences de coupure entre les 5 bandes du compresseur.
+const XOVERS: [f32; COMP_BANDS - 1] = [120.0, 400.0, 2_000.0, 6_000.0];
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// Plafond du clipper et du limiteur.
+const CEILING_DB: f32 = -0.3;
 
 /// Filtre Linkwitz-Riley d'ordre 4 (deux Butterworth d'ordre 2 en série).
 #[derive(Clone, Copy, Default)]
@@ -35,34 +38,43 @@ impl Lr4 {
     }
 }
 
-/// Séparation 3 bandes dont la somme est plate en amplitude.
-/// La bande grave passe par un passe-tout à XOVER_HIGH pour rester en phase
-/// avec les deux autres.
+/// Séparation en 5 bandes dont la somme est plate en amplitude.
+///
+/// On découpe en cascade : bande 0 = passe-bas à f0, le reste continue vers f1, etc.
+/// Chaque bande passe ensuite par un passe-tout à chacune des coupures suivantes,
+/// pour rester en phase avec les bandes plus aiguës (un LR4 passe-bas + passe-haut
+/// équivaut à un passe-tout d'ordre 2 avec Q = 1/√2).
 #[derive(Clone, Copy)]
-struct Crossover3 {
-    lp1: Lr4,
-    hp1: Lr4,
-    lp2: Lr4,
-    hp2: Lr4,
-    ap: Biquad,
+struct Crossover {
+    lp: [Lr4; COMP_BANDS - 1],
+    hp: [Lr4; COMP_BANDS - 1],
+    /// ap[bande][k] : passe-tout à la coupure k (utilisé seulement pour k > bande).
+    ap: [[Biquad; COMP_BANDS - 1]; COMP_BANDS - 1],
 }
 
-impl Crossover3 {
+impl Crossover {
     fn new(sr: f32) -> Self {
         Self {
-            lp1: Lr4::new(Coeffs::lowpass(sr, XOVER_LOW, BUTTERWORTH_Q)),
-            hp1: Lr4::new(Coeffs::highpass(sr, XOVER_LOW, BUTTERWORTH_Q)),
-            lp2: Lr4::new(Coeffs::lowpass(sr, XOVER_HIGH, BUTTERWORTH_Q)),
-            hp2: Lr4::new(Coeffs::highpass(sr, XOVER_HIGH, BUTTERWORTH_Q)),
-            ap: Biquad::new(Coeffs::allpass(sr, XOVER_HIGH, BUTTERWORTH_Q)),
+            lp: XOVERS.map(|f| Lr4::new(Coeffs::lowpass(sr, f, BUTTERWORTH_Q))),
+            hp: XOVERS.map(|f| Lr4::new(Coeffs::highpass(sr, f, BUTTERWORTH_Q))),
+            ap: [XOVERS.map(|f| Biquad::new(Coeffs::allpass(sr, f, BUTTERWORTH_Q))); COMP_BANDS - 1],
         }
     }
 
     #[inline]
-    fn split(&mut self, x: f32) -> [f32; 3] {
-        let low = self.ap.process(self.lp1.process(x));
-        let rest = self.hp1.process(x);
-        [low, self.lp2.process(rest), self.hp2.process(rest)]
+    fn split(&mut self, x: f32) -> [f32; COMP_BANDS] {
+        let mut out = [0.0; COMP_BANDS];
+        let mut rest = x;
+        for k in 0..COMP_BANDS - 1 {
+            let mut band = self.lp[k].process(rest);
+            for j in k + 1..COMP_BANDS - 1 {
+                band = self.ap[k][j].process(band);
+            }
+            out[k] = band;
+            rest = self.hp[k].process(rest);
+        }
+        out[COMP_BANDS - 1] = rest;
+        out
     }
 }
 
@@ -108,19 +120,33 @@ struct Snapshot {
     compression: f32,
 }
 
+/// Réglages par bande : attaque / relâchement (ms) et décalage du seuil (dB).
+/// Graves lents (sinon ils déforment la forme d'onde), aigus rapides.
+const BAND_TIMING: [(f32, f32, f32); COMP_BANDS] = [
+    (30.0, 300.0, 0.0),
+    (20.0, 200.0, 0.0),
+    (10.0, 150.0, 0.0),
+    (5.0, 100.0, -1.0),
+    (3.0, 80.0, -2.0),
+];
+
 pub struct RadioChain {
     sr: f32,
     eq: [ChannelEq; 2],
-    xover: [Crossover3; 2],
-    comps: [Compressor; 3],
+    agc: Agc,
+    xover: [Crossover; 2],
+    comps: [Compressor; COMP_BANDS],
     limiter: Limiter,
     analyzer: Analyzer,
     snapshot: Option<Snapshot>,
     /// Mélange original → radio, lissé pour éviter les clics.
     mix: f32,
     mix_coeff: f32,
+    // Réglages lissés pour éviter les « zips » quand on tourne un potard.
     drive: f32,
     width: f32,
+    clip_gain: f32,
+    out_gain: f32,
     param_coeff: f32,
 }
 
@@ -136,20 +162,18 @@ impl RadioChain {
         Self {
             sr,
             eq: [eq; 2],
-            xover: [Crossover3::new(sr); 2],
-            // Attaque / relâchement par bande : graves lents, aigus rapides.
-            comps: [
-                Compressor::new(sr, 25.0, 250.0),
-                Compressor::new(sr, 8.0, 150.0),
-                Compressor::new(sr, 3.0, 90.0),
-            ],
-            limiter: Limiter::new(sr, 60.0, -0.3),
+            agc: Agc::new(sr),
+            xover: [Crossover::new(sr); 2],
+            comps: BAND_TIMING.map(|(a, r, _)| Compressor::new(sr, a, r)),
+            limiter: Limiter::new(sr, 2.0, 60.0, CEILING_DB),
             analyzer: Analyzer::new(sr),
             snapshot: None,
             mix: 1.0,
             mix_coeff: time_coeff(sr, 15.0),
             drive: 1.0,
             width: 1.0,
+            clip_gain: 1.0,
+            out_gain: 1.0,
             param_coeff: time_coeff(sr, 20.0),
         }
     }
@@ -162,11 +186,10 @@ impl RadioChain {
         }
         // 0 % = transparent, 100 % = très écrasé façon FM commerciale.
         let amt = s.compression.clamp(0.0, 1.0);
-        let per_band = [(1.0, 0.0), (1.0, 0.0), (1.2, -2.0)];
-        for (comp, (ratio_scale, thr_offset)) in self.comps.iter_mut().zip(per_band) {
+        for (comp, (_, _, thr_offset)) in self.comps.iter_mut().zip(BAND_TIMING) {
             comp.threshold_db = -4.0 - 26.0 * amt + thr_offset;
-            comp.ratio = 1.0 + 5.0 * amt * ratio_scale;
-            // Gain de compensation partiel : le limiteur fait le reste.
+            comp.ratio = 1.0 + 5.0 * amt;
+            // Gain de compensation partiel : le clipper et le limiteur font le reste.
             comp.makeup_db = -comp.threshold_db * (1.0 - 1.0 / comp.ratio) * 0.6;
         }
         self.snapshot = Some(s);
@@ -183,30 +206,36 @@ impl RadioChain {
         if self.snapshot != Some(snap) {
             self.apply_snapshot(snap);
         }
-        let target_mix = if params.radio_on.load(Ordering::Relaxed) {
-            1.0
-        } else {
-            0.0
-        };
+        let target_mix = if params.radio_on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
+        let agc_on = params.agc.load(Ordering::Relaxed);
         let target_drive = db_to_lin(params.drive_db.get());
         let target_width = params.width.get();
+        // Le clipper reçoit jusqu'à +6 dB de plus à 100 %.
+        let target_clip = db_to_lin(6.0 * params.clip.get().clamp(0.0, 1.0));
+        let target_out = db_to_lin(params.out_db.get());
+        let ceiling = db_to_lin(CEILING_DB);
+        let knee = db_to_lin(CEILING_DB - 4.0);
 
         let mut peak = [0f32; 2];
-        let mut gr = [0f32; 4];
+        let mut gr = [0f32; COMP_BANDS + 1];
         let mut spectrum = [0f32; SPECTRUM_BANDS];
 
         for frame in buf.chunks_exact_mut(2) {
             let (dry_l, dry_r) = (frame[0], frame[1]);
 
+            let c = self.param_coeff;
             self.mix = target_mix + self.mix_coeff * (self.mix - target_mix);
-            self.drive = target_drive + self.param_coeff * (self.drive - target_drive);
-            self.width = target_width + self.param_coeff * (self.width - target_width);
+            self.drive = target_drive + c * (self.drive - target_drive);
+            self.width = target_width + c * (self.width - target_width);
+            self.clip_gain = target_clip + c * (self.clip_gain - target_clip);
+            self.out_gain = target_out + c * (self.out_gain - target_out);
 
-            // EQ + drive
-            let l = self.eq[0].process(dry_l) * self.drive;
-            let r = self.eq[1].process(dry_r) * self.drive;
+            // EQ, AGC, drive
+            let (l, r) = (self.eq[0].process(dry_l), self.eq[1].process(dry_r));
+            let (l, r) = self.agc.process(l, r, agc_on);
+            let (l, r) = (l * self.drive, r * self.drive);
 
-            // Compression 3 bandes, chaque bande stéréo liée
+            // Compression multibande, chaque bande stéréo liée
             let bl = self.xover[0].split(l);
             let br = self.xover[1].split(r);
             let (mut l, mut r) = (0.0, 0.0);
@@ -220,8 +249,14 @@ impl RadioChain {
             // Largeur stéréo (mid/side)
             let mid = (l + r) * 0.5;
             let side = (l - r) * 0.5 * self.width;
-            let (l, r) = self.limiter.process(mid + side, mid - side);
-            gr[3] = gr[3].max(self.limiter.gain_reduction_db);
+            let (l, r) = (mid + side, mid - side);
+
+            // Clipper doux puis limiteur
+            let l = soft_clip(l * self.clip_gain, knee, ceiling);
+            let r = soft_clip(r * self.clip_gain, knee, ceiling);
+            let (l, r) = self.limiter.process(l, r);
+            gr[COMP_BANDS] = gr[COMP_BANDS].max(self.limiter.gain_reduction_db);
+            let (l, r) = (l * self.out_gain, r * self.out_gain);
 
             let out_l = dry_l + self.mix * (l - dry_l);
             let out_r = dry_r + self.mix * (r - dry_r);
@@ -236,12 +271,13 @@ impl RadioChain {
             }
         }
 
-        // L'UI lit ces valeurs et gère elle-même la retombée des vumètres.
+        // L'UI lit ces valeurs, les remet à zéro et gère la retombée des vumètres.
         meters.out_peak_l.set(meters.out_peak_l.get().max(peak[0]));
         meters.out_peak_r.set(meters.out_peak_r.get().max(peak[1]));
         for (m, v) in meters.gr.iter().zip(gr) {
             m.set(m.get().max(v));
         }
+        meters.agc_gain_db.set(self.agc.gain_db());
         for (m, v) in meters.spectrum.iter().zip(spectrum) {
             m.set(m.get().max(v));
         }
@@ -268,14 +304,11 @@ mod tests {
     #[test]
     fn crossover_sums_flat() {
         let sr = 48_000.0;
-        for freq in [60.0, 200.0, 1_000.0, 3_000.0, 10_000.0] {
-            let mut x = Crossover3::new(sr);
+        for freq in [50.0, 120.0, 300.0, 1_000.0, 2_000.0, 4_000.0, 6_000.0, 12_000.0] {
+            let mut x = Crossover::new(sr);
             let n = 48_000;
-            let mut out = Vec::with_capacity(n);
             let input: Vec<f32> = sine(sr, freq, 0.5, n).into_iter().step_by(2).collect();
-            for &s in &input {
-                out.push(x.split(s).iter().sum::<f32>());
-            }
+            let out: Vec<f32> = input.iter().map(|&s| x.split(s).iter().sum()).collect();
             let ratio = rms(&out[n / 2..]) / rms(&input[n / 2..]);
             assert!((ratio - 1.0).abs() < 0.02, "{freq} Hz : gain {ratio}");
         }
@@ -285,12 +318,13 @@ mod tests {
     fn output_never_exceeds_ceiling() {
         let params = Params::default();
         params.compression.set(1.0);
+        params.clip.set(1.0);
         params.drive_db.set(12.0);
         let meters = Meters::default();
         let mut chain = RadioChain::new(48_000);
         let mut buf = sine(48_000.0, 80.0, 1.0, 48_000);
         chain.process_interleaved(&mut buf, &params, &meters);
-        let ceiling = db_to_lin(-0.3);
+        let ceiling = db_to_lin(CEILING_DB);
         assert!(buf.iter().all(|s| s.abs() <= ceiling + 1e-6));
     }
 
@@ -299,10 +333,27 @@ mod tests {
         let params = Params::default();
         let meters = Meters::default();
         let mut chain = RadioChain::new(48_000);
-        let input = sine(48_000.0, 1_000.0, 0.05, 48_000);
+        let input = sine(48_000.0, 1_000.0, 0.05, 48_000 * 4);
         let mut buf = input.clone();
         chain.process_interleaved(&mut buf, &params, &meters);
-        assert!(rms(&buf[48_000..]) > rms(&input[48_000..]) * 1.5);
+        let tail = buf.len() - 48_000;
+        assert!(rms(&buf[tail..]) > rms(&input[tail..]) * 1.5);
+    }
+
+    #[test]
+    fn output_volume_lowers_processed_sound() {
+        let meters = Meters::default();
+        let input = sine(48_000.0, 1_000.0, 0.3, 48_000);
+        let run = |out_db: f32| {
+            let params = Params::default();
+            params.out_db.set(out_db);
+            let mut chain = RadioChain::new(48_000);
+            let mut buf = input.clone();
+            chain.process_interleaved(&mut buf, &params, &meters);
+            rms(&buf[48_000..])
+        };
+        let ratio = run(-6.0) / run(0.0);
+        assert!((ratio - db_to_lin(-6.0)).abs() < 0.02, "ratio {ratio}");
     }
 
     #[test]

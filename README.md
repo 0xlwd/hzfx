@@ -2,22 +2,24 @@
 
 Petite app Windows en Rust qui donne un **son de radio FM** à tout ce que joue Spotify (ou n'importe quelle autre app).
 
-Spotify n'autorise pas l'accès à son flux audio. Radio FX traite donc le son **après** Spotify : Spotify joue dans un câble audio virtuel, Radio FX lit ce câble, applique le traitement, puis envoie le résultat à tes enceintes.
+Spotify n'autorise pas l'accès à son flux audio. Radio FX traite donc le son **après** Spotify : Spotify joue dans un câble audio virtuel, Radio FX lit ce câble, applique le traitement, puis envoie le résultat à ton casque ou tes enceintes.
 
 ```
-Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──► Enceintes / casque
+Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──► Casque / enceintes
 ```
 
 ## Installation
 
-1. Installe **VB-CABLE** (gratuit) depuis [vb-audio.com/Cable](https://vb-audio.com/Cable/), puis redémarre.
-2. Dans **Paramètres Windows > Système > Son > Mélangeur de volume**, règle la sortie de **Spotify** sur **CABLE Input**. Laisse la sortie par défaut sur tes enceintes : seul Spotify passe par le traitement.
-3. Mets **CABLE Output** (onglet Enregistrement) et ta sortie sur la **même fréquence**, 48 kHz conseillé (Panneau de configuration Son > Propriétés > Avancé).
+1. Installe **VB-CABLE** (gratuit) depuis [vb-audio.com/Cable](https://vb-audio.com/Cable/) : lance `VBCABLE_Setup_x64.exe` en administrateur, puis redémarre.
+2. Garde ton casque comme sortie par défaut de Windows.
+3. Dans **Paramètres Windows > Système > Son > Mélangeur de volume**, règle la sortie de **Spotify** sur **CABLE Input**. Seul Spotify passe alors par le traitement.
 4. Lance `radio-fx.exe`. L'app trouve le câble toute seule et démarre.
+
+Le câble et la sortie peuvent avoir des fréquences différentes (44,1 / 48 kHz…) : Radio FX convertit.
 
 ## Télécharger l'exe
 
-Chaque push sur `main` compile l'app sur GitHub Actions et met à jour la release **latest**. L'exe se trouve dans l'onglet **Releases** du repo.
+Chaque push sur `main` compile l'app sur GitHub Actions et met à jour la release **latest** (onglet **Releases** du repo).
 
 Pour compiler toi-même :
 
@@ -32,31 +34,49 @@ cargo build --release
 |---|---|
 | Passe-haut 30 Hz | Retire les infra-basses qui feraient pomper la compression |
 | EQ | Plateau grave (110 Hz), creux bas-médiums (350 Hz), plateau aigu (6 kHz) |
+| Volume auto (AGC) | Ramène lentement chaque morceau au même niveau moyen |
 | Drive | Pousse le signal dans la compression |
-| Compression 3 bandes | Graves < 200 Hz < médiums < 3 kHz < aigus, chaque bande compressée à part |
+| Compression 5 bandes | Coupures à 120 Hz, 400 Hz, 2 kHz et 6 kHz ; chaque bande compressée à part |
 | Largeur stéréo | Traitement mid/side |
-| Limiteur | Plafond à −0,3 dBFS, pour un son fort et constant |
+| Clipper doux | Arrondit les pics restants : plus de punch sans pompage |
+| Limiteur avec anticipation | Voit les pics 2 ms à l'avance ; plafond à −0,3 dBFS |
+| Volume | Baisse le son traité, pour comparer à volume égal avec l'original |
 
-Les potards se règlent en glissant verticalement. **Maj** donne un réglage fin, le **double-clic** remet la valeur par défaut.
+Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en glissant verticalement ; **Maj** donne un réglage fin, le **double-clic** revient à la valeur du preset.
+
+## Au quotidien
+
+- **Fermer la fenêtre** laisse Radio FX tourner dans la **zone de notification** : la fenêtre et son rendu graphique sont libérés, seul le moteur audio reste en mémoire. Clic sur l'icône pour la rouvrir, clic droit pour le menu.
+- **Ctrl + Alt + R** bascule entre Original et Radio, même fenêtre fermée.
+- **Lancer avec Windows** se règle dans **Réglages**. L'app démarre alors directement dans la zone de notification.
+- Les réglages et les périphériques choisis sont sauvegardés dans `%APPDATA%\RadioFX\config.ini`.
+- Relancer l'exe alors qu'il tourne déjà rouvre simplement la fenêtre.
 
 ## Limites connues
 
 - **Pas d'accélération** du morceau : le son arrive en temps réel, on ne peut pas le lire plus vite qu'il n'arrive.
-- Environ **30 ms de latence**, invisible pour de la musique.
-- Si l'entrée et la sortie n'ont pas la même fréquence, l'app refuse de démarrer et l'indique sur l'écran.
+- Environ **35 ms de latence**, sans importance pour de la musique.
+- Avec la fenêtre ouverte, le rendu OpenGL occupe ~100 Mo de RAM.
 
 ## Structure
 
 ```
 src/
-├── main.rs       Fenêtre
-├── ui.rs         Interface (egui, dessinée à la main)
-├── audio.rs      Capture et lecture (cpal / WASAPI), ring buffer
-├── params.rs     Réglages et vumètres partagés sans verrou (atomics)
+├── main.rs        Boucle principale : fenêtre ↔ zone de notification
+├── state.rs       État qui survit à la fenêtre (moteur, réglages, périphériques)
+├── ui.rs          Interface egui dessinée à la main, animations
+├── audio.rs       Capture et lecture (cpal / WASAPI), ring buffer, dérive d'horloge
+├── platform.rs    Zone de notification, raccourci global, démarrage auto (Windows)
+├── config.rs      Sauvegarde des réglages
+├── params.rs      Réglages, presets, vumètres partagés sans verrou (atomics)
+├── icon.rs        Icône générée par le code
 └── dsp/
-    ├── mod.rs        Chaîne radio + analyseur de spectre
-    ├── biquad.rs     Filtres (RBJ cookbook)
-    └── dynamics.rs   Compresseur et limiteur
+    ├── mod.rs         Chaîne radio + analyseur de spectre
+    ├── biquad.rs      Filtres (RBJ cookbook)
+    ├── dynamics.rs    AGC, compresseur, clipper, limiteur
+    └── resampler.rs   Rééchantillonneur à ratio variable (Hermite)
 ```
+
+`platform.rs` contient les seuls blocs `unsafe` : des appels Win32 (instance unique, boucle de messages de la zone de notification), commentés un par un.
 
 `RADIO_FX_DEMO=1` anime les vumètres sans audio, pratique pour travailler l'interface.

@@ -1,0 +1,246 @@
+//! Intégration système : zone de notification, raccourci global, démarrage avec
+//! Windows, instance unique. Sur les autres systèmes, tout est désactivé.
+
+/// Ce que l'utilisateur a demandé depuis l'extérieur de la fenêtre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum PlatformEvent {
+    /// Ouvrir (ou ramener au premier plan) la fenêtre.
+    Show,
+    /// Basculer Original / Radio.
+    ToggleRadio,
+    Quit,
+}
+
+pub const HOTKEY_LABEL: &str = "Ctrl + Alt + R";
+
+#[cfg(windows)]
+pub use windows_impl::*;
+
+#[cfg(not(windows))]
+pub use fallback::*;
+
+#[cfg(windows)]
+mod windows_impl {
+    use super::PlatformEvent;
+    use std::ptr::{null, null_mut};
+
+    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        INFINITE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
+        PM_REMOVE, QS_ALLINPUT,
+    };
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::RegKey;
+
+    const MUTEX_NAME: &str = "RadioFX_SingleInstance";
+    const SHOW_EVENT_NAME: &str = "RadioFX_Show";
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const RUN_VALUE: &str = "RadioFX";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub const SUPPORTS_TRAY: bool = true;
+
+    pub struct Platform {
+        _tray: TrayIcon,
+        _hotkeys: GlobalHotKeyManager,
+        hotkey_id: u32,
+        open_id: tray_icon::menu::MenuId,
+        quit_id: tray_icon::menu::MenuId,
+        radio_item: CheckMenuItem,
+        /// Événement nommé qu'une 2ᵉ instance déclenche pour afficher la fenêtre.
+        show_event: HANDLE,
+    }
+
+    /// Instance unique. Renvoie false si Radio FX tourne déjà : on lui a alors
+    /// demandé d'afficher sa fenêtre, et cette instance doit s'arrêter.
+    pub fn claim_single_instance() -> bool {
+        let name = wide(MUTEX_NAME);
+        // SAFETY : appels Win32 avec des chaînes UTF-16 terminées par un zéro.
+        // Le mutex reste ouvert jusqu'à la fin du processus (handle volontairement gardé).
+        unsafe {
+            CreateMutexW(null(), 0, name.as_ptr());
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return true;
+            }
+            let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wide(SHOW_EVENT_NAME).as_ptr());
+            if !ev.is_null() {
+                SetEvent(ev);
+            }
+        }
+        false
+    }
+
+    impl Platform {
+        pub fn new(radio_on: bool) -> Result<Self, String> {
+            let open = MenuItem::new("Ouvrir Radio FX", true, None);
+            let radio_item = CheckMenuItem::new("Son radio", true, radio_on, None);
+            let quit = MenuItem::new("Quitter", true, None);
+            let menu = Menu::with_items(&[&open, &radio_item, &PredefinedMenuItem::separator(), &quit])
+                .map_err(|e| e.to_string())?;
+
+            let (rgba, size) = crate::icon::rgba(32);
+            let icon = Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())?;
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("Radio FX")
+                .with_icon(icon)
+                .with_menu_on_left_click(false)
+                .build()
+                .map_err(|e| e.to_string())?;
+
+            let hotkeys = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
+            let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
+            // Si le raccourci est déjà pris par une autre app, on continue sans.
+            let _ = hotkeys.register(hotkey);
+
+            // SAFETY : chaîne UTF-16 terminée par un zéro ; événement à réarmement auto.
+            let show_event = unsafe { CreateEventW(null(), 0, 0, wide(SHOW_EVENT_NAME).as_ptr()) };
+
+            Ok(Self {
+                _tray: tray,
+                _hotkeys: hotkeys,
+                hotkey_id: hotkey.id(),
+                open_id: open.id().clone(),
+                quit_id: quit.id().clone(),
+                radio_item,
+                show_event,
+            })
+        }
+
+        pub fn set_radio_checked(&self, on: bool) {
+            if self.radio_item.is_checked() != on {
+                self.radio_item.set_checked(on);
+            }
+        }
+
+        /// Événements en attente, sans bloquer. Les messages Windows sont pompés par
+        /// la boucle de la fenêtre quand elle est ouverte, ou par `wait`.
+        pub fn poll(&self) -> Option<PlatformEvent> {
+            if let Ok(e) = MenuEvent::receiver().try_recv() {
+                if e.id == self.open_id {
+                    return Some(PlatformEvent::Show);
+                }
+                if e.id == self.quit_id {
+                    return Some(PlatformEvent::Quit);
+                }
+                if e.id == *self.radio_item.id() {
+                    return Some(PlatformEvent::ToggleRadio);
+                }
+            }
+            while let Ok(e) = TrayIconEvent::receiver().try_recv() {
+                let open = matches!(
+                    e,
+                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+                        | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
+                );
+                if open {
+                    return Some(PlatformEvent::Show);
+                }
+            }
+            while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+                if e.id == self.hotkey_id && e.state == HotKeyState::Pressed {
+                    return Some(PlatformEvent::ToggleRadio);
+                }
+            }
+            // SAFETY : handle valide ou nul ; WaitForSingleObject accepte un délai nul.
+            if !self.show_event.is_null() && unsafe { WaitForSingleObject(self.show_event, 0) } == WAIT_OBJECT_0 {
+                return Some(PlatformEvent::Show);
+            }
+            None
+        }
+
+        /// Fenêtre fermée : attend le prochain événement en pompant les messages
+        /// Windows (nécessaires à l'icône de notification et au raccourci).
+        /// Ne consomme presque rien : le thread dort tant qu'il ne se passe rien.
+        pub fn wait(&self) -> PlatformEvent {
+            loop {
+                if let Some(e) = self.poll() {
+                    return e;
+                }
+                let handles = [self.show_event];
+                let count = if self.show_event.is_null() { 0 } else { 1 };
+                // SAFETY : tableau de `count` handles valides ; MSG est une simple
+                // structure C, initialisée à zéro puis remplie par PeekMessageW.
+                unsafe {
+                    MsgWaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE, QS_ALLINPUT);
+                    let mut msg: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_key(write: bool) -> std::io::Result<RegKey> {
+        let flags = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, flags)
+    }
+
+    pub fn autostart_enabled() -> bool {
+        run_key(false)
+            .and_then(|k| k.get_value::<String, _>(RUN_VALUE))
+            .is_ok()
+    }
+
+    pub fn set_autostart(on: bool) -> Result<(), String> {
+        let key = run_key(true).map_err(|e| e.to_string())?;
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            key.set_value(RUN_VALUE, &format!("\"{}\" --tray", exe.display()))
+                .map_err(|e| e.to_string())
+        } else {
+            match key.delete_value(RUN_VALUE) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod fallback {
+    use super::PlatformEvent;
+
+    pub const SUPPORTS_TRAY: bool = false;
+
+    pub struct Platform;
+
+    pub fn claim_single_instance() -> bool {
+        true
+    }
+
+    impl Platform {
+        pub fn new(_radio_on: bool) -> Result<Self, String> {
+            Ok(Self)
+        }
+        pub fn set_radio_checked(&self, _on: bool) {}
+        pub fn poll(&self) -> Option<PlatformEvent> {
+            None
+        }
+        pub fn wait(&self) -> PlatformEvent {
+            PlatformEvent::Quit
+        }
+    }
+
+    pub fn autostart_enabled() -> bool {
+        false
+    }
+
+    pub fn set_autostart(_on: bool) -> Result<(), String> {
+        Err("Disponible uniquement sur Windows.".into())
+    }
+}
