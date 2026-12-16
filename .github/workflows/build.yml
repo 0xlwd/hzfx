@@ -34,3 +34,20 @@ jobs:
           gh release upload latest target/release/radio-fx.exe --clobber
           # Le commit dans les notes permet à l'app de savoir si elle est à jour.
           gh release edit latest --notes "commit: $GITHUB_SHA"
+
+  macos:
+    # Après Windows : c'est ce job qui crée la release « latest ».
+    needs: windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - run: ./packaging/macos/bundle.sh
+      - name: Ajouter l'app Mac à la release latest
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload latest target/radio-fx-macos.zip --clobber

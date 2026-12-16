@@ -1,14 +1,19 @@
 //! Chaîne de traitement « radio FM » :
 //! passe-haut 30 Hz → EQ → AGC → drive → Basses+ / Brillance → compression 5 bandes
 //! → largeur stéréo (basses mono) → clipper suréchantillonné → limiteur avec
-//! anticipation → volume de sortie.
+//! anticipation → volume de sortie (et « volume égal ») → mélange avec l'original
+//! → correction casque.
+//!
+//! L'EQ perso se place juste après l'EQ fixe, avant le volume auto.
 
 pub mod biquad;
 pub mod dynamics;
+pub mod filters;
 pub mod resampler;
 
 use biquad::{Biquad, Coeffs};
 use dynamics::{db_to_lin, time_coeff, Agc, Compressor, Limiter, OversampledClipper};
+use filters::{FilterBank, LoudnessMeter};
 
 use crate::params::{Meters, Params, COMP_BANDS, SPECTRUM_BANDS};
 use std::sync::atomic::Ordering;
@@ -185,6 +190,14 @@ const BAND_TIMING: [(f32, f32, f32); COMP_BANDS] = [
 pub struct RadioChain {
     sr: f32,
     eq: [ChannelEq; 2],
+    user_eq: FilterBank,
+    headphone: FilterBank,
+    dry_meter: LoudnessMeter,
+    wet_meter: LoudnessMeter,
+    out_meter: LoudnessMeter,
+    /// Gain (linéaire) appliqué par « volume égal », lissé lentement.
+    match_gain: f32,
+    match_coeff: f32,
     agc: Agc,
     xover: [Crossover; 2],
     comps: [Compressor; COMP_BANDS],
@@ -221,6 +234,13 @@ impl RadioChain {
         Self {
             sr,
             eq: [eq; 2],
+            user_eq: FilterBank::new(sr),
+            headphone: FilterBank::new(sr),
+            dry_meter: LoudnessMeter::new(sr),
+            wet_meter: LoudnessMeter::new(sr),
+            out_meter: LoudnessMeter::new(sr),
+            match_gain: 1.0,
+            match_coeff: time_coeff(sr, 1_500.0),
             agc: Agc::new(sr),
             xover: [Crossover::new(sr); 2],
             comps: BAND_TIMING.map(|(a, r, _)| Compressor::new(sr, a, r)),
@@ -278,6 +298,17 @@ impl RadioChain {
         // Le clipper reçoit jusqu'à +6 dB de plus à 100 %.
         let target_clip = db_to_lin(6.0 * params.clip.get().clamp(0.0, 1.0));
         let target_out = db_to_lin(params.out_db.get());
+        self.user_eq.sync(&params.user_eq);
+        self.headphone.sync(&params.headphone);
+        // Cible du volume auto : LUFS → niveau moyen par canal (−3 dB + 0,691).
+        self.agc.target_db = params.agc_target_lufs.get() - 2.32;
+        // « Volume égal » : écart de volume perçu entre l'original et le traité.
+        let (dry_lufs, wet_lufs) = (self.dry_meter.lufs(), self.wet_meter.lufs());
+        let target_match = if params.match_loudness.load(Ordering::Relaxed) && dry_lufs > -60.0 && wet_lufs > -60.0 {
+            db_to_lin((dry_lufs - wet_lufs).clamp(-24.0, 3.0))
+        } else {
+            1.0
+        };
         let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
         let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
@@ -299,8 +330,10 @@ impl RadioChain {
             self.bass_boost = target_bass_boost + c * (self.bass_boost - target_bass_boost);
             self.brilliance = target_brilliance + c * (self.brilliance - target_brilliance);
 
-            // EQ, AGC, drive
+            // EQ fixe, EQ perso, AGC, drive
+            self.dry_meter.process(dry_l, dry_r);
             let (l, r) = (self.eq[0].process(dry_l), self.eq[1].process(dry_r));
+            let (l, r) = self.user_eq.process(l, r);
             let (l, r) = self.agc.process(l, r, agc_on);
             let (l, r) = (l * self.drive, r * self.drive);
 
@@ -331,9 +364,17 @@ impl RadioChain {
             let (l, r) = self.limiter.process(l, r);
             gr[COMP_BANDS] = gr[COMP_BANDS].max(self.limiter.gain_reduction_db);
             let (l, r) = (l * self.out_gain, r * self.out_gain);
+            // Mesuré avant la compensation, sinon elle se corrigerait elle-même.
+            self.wet_meter.process(l, r);
+            self.match_gain = target_match + self.match_coeff * (self.match_gain - target_match);
+            let (l, r) = (l * self.match_gain, r * self.match_gain);
 
             let out_l = dry_l + self.mix * (l - dry_l);
             let out_r = dry_r + self.mix * (r - dry_r);
+            // Correction casque sur tout ce qui sort (original compris), puis sécurité.
+            let (out_l, out_r) = self.headphone.process(out_l, out_r);
+            let (out_l, out_r) = (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0));
+            self.out_meter.process(out_l, out_r);
             frame[0] = out_l;
             frame[1] = out_r;
             peak[0] = peak[0].max(out_l.abs());
@@ -352,6 +393,8 @@ impl RadioChain {
             m.set(m.get().max(v));
         }
         meters.agc_gain_db.set(self.agc.gain_db());
+        meters.out_lufs.set(self.out_meter.lufs());
+        meters.match_gain_db.set(dynamics::lin_to_db(self.match_gain));
         for (m, v) in meters.spectrum.iter().zip(spectrum) {
             m.set(m.get().max(v));
         }
@@ -467,6 +510,56 @@ mod tests {
             rms(&high[24_000..])
         };
         assert!(run(1.0) > run(0.0) * 3.0);
+    }
+
+    #[test]
+    fn match_loudness_brings_radio_to_original_level() {
+        let params = Params::default();
+        params.match_loudness.store(true, Ordering::Relaxed);
+        params.compression.set(1.0);
+        params.drive_db.set(6.0);
+        let meters = Meters::default();
+        let mut chain = RadioChain::new(48_000);
+        let input = sine(48_000.0, 500.0, 0.1, 48_000 * 15);
+        let mut buf = input.clone();
+        for block in buf.chunks_mut(960) {
+            chain.process_interleaved(block, &params, &meters);
+        }
+        // On compare le volume perçu (LUFS), ce que la compensation égalise.
+        let loudness = |b: &[f32]| {
+            let mut m = LoudnessMeter::new(48_000.0);
+            b.chunks(2).for_each(|f| m.process(f[0], f[1]));
+            m.lufs()
+        };
+        let diff = loudness(&buf) - loudness(&input);
+        assert!(diff.abs() < 1.0, "écart {diff} LU");
+    }
+
+    #[test]
+    fn user_eq_boost_is_applied() {
+        use crate::params::{EqBand, FilterKind, FilterSet};
+        let run = |gain: f32| {
+            let params = Params::default();
+            params.agc.store(false, Ordering::Relaxed);
+            params.compression.set(0.0);
+            params.clip.set(0.0);
+            params.bass_db.set(0.0);
+            params.treble_db.set(0.0);
+            params.bass_boost.set(0.0);
+            params.brilliance.set(0.0);
+            params.user_eq.set(FilterSet {
+                enabled: true,
+                preamp_db: 0.0,
+                bands: vec![EqBand { kind: FilterKind::Peak, freq: 2_000.0, gain_db: gain, q: 1.0 }],
+            });
+            let meters = Meters::default();
+            let mut chain = RadioChain::new(48_000);
+            let mut buf = sine(48_000.0, 2_000.0, 0.05, 48_000);
+            chain.process_interleaved(&mut buf, &params, &meters);
+            rms(&buf[48_000..])
+        };
+        let db = 20.0 * (run(6.0) / run(0.0)).log10();
+        assert!((db - 6.0).abs() < 1.0, "{db} dB");
     }
 
     #[test]

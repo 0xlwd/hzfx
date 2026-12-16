@@ -5,15 +5,72 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::params::Settings;
+use crate::params::{CustomPreset, EqBand, FilterKind, FilterSet, Settings, Tone};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub settings: Settings,
     pub input: Option<String>,
     pub output: Option<String>,
     /// Index de la couleur d'accent choisie.
     pub accent: usize,
+    pub user_eq: FilterSet,
+    pub headphone: FilterSet,
+    /// Fichier d'où vient la correction casque (pour l'afficher).
+    pub headphone_source: Option<String>,
+    pub custom_presets: Vec<CustomPreset>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            input: None,
+            output: None,
+            accent: 0,
+            user_eq: FilterSet::default_user_eq(),
+            headphone: FilterSet::default(),
+            headphone_source: None,
+            custom_presets: Vec::new(),
+        }
+    }
+}
+
+fn kind_code(k: FilterKind) -> &'static str {
+    match k {
+        FilterKind::Peak => "PK",
+        FilterKind::LowShelf => "LS",
+        FilterKind::HighShelf => "HS",
+        FilterKind::LowPass => "LP",
+        FilterKind::HighPass => "HP",
+    }
+}
+
+/// Filtres au format « PK:1000:3:1;LS:80:0:0.71 ».
+fn bands_to_string(bands: &[EqBand]) -> String {
+    bands
+        .iter()
+        .map(|b| format!("{}:{}:{}:{}", kind_code(b.kind), b.freq, b.gain_db, b.q))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn bands_from_string(s: &str) -> Vec<EqBand> {
+    s.split(';')
+        .filter_map(|item| {
+            let mut it = item.trim().split(':');
+            let kind = match it.next()? {
+                "PK" => FilterKind::Peak,
+                "LS" => FilterKind::LowShelf,
+                "HS" => FilterKind::HighShelf,
+                "LP" => FilterKind::LowPass,
+                "HP" => FilterKind::HighPass,
+                _ => return None,
+            };
+            let mut num = || it.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
+            Some(EqBand { kind, freq: num()?, gain_db: num()?, q: num()? })
+        })
+        .collect()
 }
 
 fn path() -> Option<PathBuf> {
@@ -72,6 +129,26 @@ impl Config {
                 "input" if !value.is_empty() => c.input = Some(value.to_string()),
                 "output" if !value.is_empty() => c.output = Some(value.to_string()),
                 "accent" => c.accent = value.parse().unwrap_or(0),
+                "agc_target_lufs" => s.agc_target_lufs = num().unwrap_or(s.agc_target_lufs).clamp(-24.0, -8.0),
+                "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
+                "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
+                "user_eq" => {
+                    let bands = bands_from_string(value);
+                    if !bands.is_empty() {
+                        c.user_eq.bands = bands;
+                    }
+                }
+                "headphone_enabled" => c.headphone.enabled = flag().unwrap_or(false),
+                "headphone_preamp" => c.headphone.preamp_db = num().unwrap_or(0.0).clamp(-30.0, 12.0),
+                "headphone" => c.headphone.bands = bands_from_string(value),
+                "headphone_source" if !value.is_empty() => c.headphone_source = Some(value.to_string()),
+                "preset" => {
+                    if let Some((name, csv)) = value.split_once('|') {
+                        if let Some(tone) = Tone::from_csv(csv) {
+                            c.custom_presets.push(CustomPreset { name: name.trim().to_string(), tone });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -99,7 +176,22 @@ impl Config {
             self.input.as_deref().unwrap_or(""),
             self.output.as_deref().unwrap_or(""),
             self.accent,
-        )
+        ) + &format!(
+            "agc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+             headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
+            s.agc_target_lufs,
+            s.match_loudness,
+            self.user_eq.enabled,
+            bands_to_string(&self.user_eq.bands),
+            self.headphone.enabled,
+            self.headphone.preamp_db,
+            bands_to_string(&self.headphone.bands),
+            self.headphone_source.as_deref().unwrap_or(""),
+        ) + &self
+            .custom_presets
+            .iter()
+            .map(|p| format!("preset = {}|{}\n", p.name.replace(['|', '\n'], " "), p.tone.to_csv()))
+            .collect::<String>()
     }
 }
 
@@ -113,6 +205,15 @@ mod tests {
         c.settings.bass_db = 7.5;
         c.settings.agc = false;
         c.input = Some("CABLE Output (VB-Audio Virtual Cable)".into());
+        c.settings.match_loudness = true;
+        c.user_eq.bands[2].gain_db = -3.5;
+        c.headphone = FilterSet {
+            enabled: true,
+            preamp_db: -5.7,
+            bands: vec![EqBand { kind: FilterKind::LowShelf, freq: 105.0, gain_db: 10.5, q: 0.71 }],
+        };
+        c.headphone_source = Some(r"C:\Program Files\EqualizerAPO\config\config.txt".into());
+        c.custom_presets.push(CustomPreset { name: "Soirée".into(), tone: c.settings.tone() });
         assert_eq!(Config::parse(&c.serialize()), c);
     }
 

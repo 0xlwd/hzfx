@@ -1,6 +1,6 @@
 # Radio FX
 
-Petite app Windows en Rust qui donne un **son de radio FM** à tout ce que joue Spotify (ou n'importe quelle autre app).
+Petite app Windows et Mac en Rust qui donne un **son de radio FM** à tout ce que joue Spotify (ou n'importe quelle autre app).
 
 Spotify n'autorise pas l'accès à son flux audio. Radio FX traite donc le son **après** Spotify : Spotify joue dans un câble audio virtuel, Radio FX lit ce câble, applique le traitement, puis envoie le résultat à ton casque ou tes enceintes.
 
@@ -17,9 +17,20 @@ Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──�
 
 Le câble et la sortie peuvent avoir des fréquences différentes (44,1 / 48 kHz…) : Radio FX convertit.
 
-## Télécharger l'exe
+## Installation sur Mac
 
-Chaque push sur `main` compile l'app sur GitHub Actions et met à jour la release **latest** (onglet **Releases** du repo).
+1. Installe **BlackHole 2ch** (gratuit) : `brew install blackhole-2ch`, ou depuis [existential.audio/blackhole](https://existential.audio/blackhole/).
+2. Dans **Réglages Système > Son > Sortie**, choisis **BlackHole 2ch**. Sur Mac, on ne peut pas choisir la sortie d'une seule app : tout le son du Mac passe donc par Radio FX.
+3. Télécharge `radio-fx-macos.zip` dans la release, dézippe, et glisse **Radio FX** dans Applications.
+4. L'app n'est pas signée par un compte développeur Apple : au premier lancement, fais **clic droit > Ouvrir**, ou lance `xattr -dr com.apple.quarantine "/Applications/Radio FX.app"`.
+5. Autorise l'accès au **micro** (c'est ainsi que macOS appelle la lecture de BlackHole) et le contrôle de **Spotify** (pour le morceau en cours).
+6. Dans le panneau **Réglages** de l'app, vérifie que la sortie est ton casque ou tes enceintes.
+
+Limites sur Mac : les touches de volume ne pilotent pas BlackHole (règle le volume dans Spotify ou sur ton casque), et il n'y a ni zone de notification, ni démarrage automatique, ni mise à jour automatique.
+
+## Télécharger l'app
+
+Chaque push sur `main` compile l'app sur GitHub Actions et met à jour la release **latest** (onglet **Releases** du repo) : `radio-fx.exe` pour Windows, `radio-fx-macos.zip` pour Mac.
 
 Pour compiler toi-même :
 
@@ -44,9 +55,22 @@ cargo build --release
 | Limiteur avec anticipation | Voit les pics 2 ms à l'avance ; plafond à −0,3 dBFS |
 | Volume | Baisse le son traité, pour comparer à volume égal avec l'original |
 
+En plus, dans le panneau latéral :
+
+| Étape | Rôle |
+|---|---|
+| Égaliseur perso | 6 bandes réglables à la souris, juste après l'EQ fixe |
+| Correction casque | Import d'une config Equalizer APO (Preamp, Filter, GraphicEQ, Include), appliquée en toute fin, sur l'original comme sur la radio |
+
+**Volume égal** ramène le son traité au même volume perçu que l'original, pour comparer honnêtement. Le volume perçu s'affiche en **LUFS** (l'unité des plateformes de streaming).
+
 Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en glissant verticalement ; **Maj** donne un réglage fin, le **double-clic** revient à la valeur du preset.
 
 ## Au quotidien
+
+- Le bouton à **curseurs** dans l'en-tête élargit la fenêtre et ouvre un panneau à onglets : **Égaliseur**, **Casque**, **Presets** (tes presets perso), **Paroles** (synchronisées, via [LRCLIB](https://lrclib.net)) et **Réglages**.
+- Glisser un fichier de config Equalizer APO sur la fenêtre l'importe comme correction casque. Pense alors à désactiver Equalizer APO sur ce casque, sinon la correction s'applique deux fois.
+- Le bouton en coin du spectre ouvre le **visualiseur plein écran** (Échap pour quitter).
 
 - Le **morceau en cours** (titre, artiste, pochette) s'affiche avec des boutons précédent / lecture / suivant. Ces infos viennent de l'API média de Windows : pas besoin de l'API Spotify. Le halo du spectre prend la couleur de la pochette.
 - Le **mode compact** (bouton à côté de réduire) transforme la fenêtre en petite barre toujours au premier plan. Double-clic dessus pour revenir au mode complet.
@@ -71,21 +95,29 @@ Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en gli
 src/
 ├── main.rs        Boucle principale : fenêtre ↔ zone de notification
 ├── state.rs       État qui survit à la fenêtre (moteur, réglages, périphériques)
-├── ui.rs          Interface egui dessinée à la main, animations
+├── ui/            Interface egui dessinée à la main, animations
+│   ├── mod.rs         Fenêtre, colonne principale, mode compact
+│   ├── panel.rs       Panneau latéral à onglets
+│   ├── eq_graph.rs    Graphe de fréquences et points d'égaliseur
+│   └── visualizer.rs  Visualiseur plein écran
 ├── audio.rs       Capture et lecture (cpal / WASAPI), ring buffer, dérive d'horloge
 ├── platform.rs    Zone de notification, raccourci global, démarrage auto (Windows)
 ├── config.rs      Sauvegarde des réglages
 ├── params.rs      Réglages, presets, vumètres partagés sans verrou (atomics)
-├── media.rs       Morceau en cours et contrôles (API média de Windows)
+├── media.rs       Morceau en cours et contrôles (API média de Windows, AppleScript sur Mac)
+├── lyrics.rs      Paroles synchronisées (LRCLIB)
+├── apo.rs         Import des configs Equalizer APO
 ├── updater.rs     Mise à jour depuis la release GitHub
 ├── icon.rs        Icône générée par le code
 └── dsp/
     ├── mod.rs         Chaîne radio + analyseur de spectre
     ├── biquad.rs      Filtres (RBJ cookbook)
     ├── dynamics.rs    AGC, compresseur, clipper, limiteur
+    ├── filters.rs     Bancs de filtres (EQ, casque), mesure LUFS
     └── resampler.rs   Rééchantillonneur à ratio variable (Hermite)
 build.rs           Icône et infos de l'exe, commit du build
-assets/icon.ico    Icône (régénérée par `cargo test export_icon -- --ignored`)
+assets/            Icônes (régénérées par `cargo test export_icon -- --ignored`)
+packaging/macos/   Info.plist et script de construction du .app
 ```
 
 Les seuls blocs `unsafe` sont des appels Win32 dans `platform.rs` (instance unique, boucle de messages de la zone de notification) et `media.rs` (initialisation WinRT), commentés un par un.

@@ -1,13 +1,19 @@
-//! Morceau en cours (titre, artiste, pochette) et contrôles de lecture, via l'API
-//! média de Windows (la même que celle qu'utilise le panneau de volume de Windows).
-//! Pas besoin de l'API Spotify : Spotify publie lui-même ces infos à Windows.
+//! Morceau en cours (titre, artiste, pochette, position), contrôles de lecture et
+//! paroles.
 //!
-//! Tout se passe dans un thread de fond qui interroge Windows deux fois par seconde.
+//! - Windows : API média du système (celle du panneau de volume). Spotify y publie
+//!   lui-même ses infos, pas besoin de l'API Spotify.
+//! - macOS : AppleScript (`osascript`), que Spotify expose sur Mac.
+//!
+//! Tout se passe dans un thread de fond.
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crate::lyrics::{self, Lyrics};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub enum MediaCommand {
     PlayPause,
     Next,
@@ -22,40 +28,80 @@ pub struct Artwork {
     pub dominant: [u8; 3],
 }
 
-#[derive(Default)]
 pub struct NowPlaying {
     pub title: String,
     pub artist: String,
     pub playing: bool,
     pub art: Option<Arc<Artwork>>,
-    /// Change à chaque nouveau morceau (pour recharger la pochette).
+    /// Change à chaque nouveau morceau (pour recharger pochette et paroles).
     pub version: u64,
+    /// Position (s) au moment `position_at`.
+    pub position_s: f32,
+    pub position_at: Instant,
+    pub duration_s: Option<f32>,
 }
+
+impl NowPlaying {
+    /// Position estimée maintenant, entre deux relevés.
+    pub fn position_now(&self) -> f32 {
+        let t = if self.playing {
+            self.position_s + self.position_at.elapsed().as_secs_f32()
+        } else {
+            self.position_s
+        };
+        self.duration_s.map_or(t, |d| t.min(d))
+    }
+}
+
+#[derive(Clone)]
+pub enum LyricsState {
+    Loading,
+    NotFound,
+    Found(Arc<Lyrics>),
+}
+
+/// Paroles du morceau `version`.
+type SharedLyrics = Arc<Mutex<(u64, LyricsState)>>;
 
 pub struct Media {
     state: Arc<Mutex<Option<NowPlaying>>>,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    lyrics: SharedLyrics,
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     commands: std::sync::mpsc::Sender<MediaCommand>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Media {
     pub fn start() -> Self {
         let state = Arc::new(Mutex::new(None));
+        let lyrics = Arc::new(Mutex::new((0, LyricsState::NotFound)));
         let (tx, _rx) = std::sync::mpsc::channel();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            let shared = state.clone();
+            let tracker = Tracker::new(state.clone(), lyrics.clone());
             let _ = std::thread::Builder::new()
                 .name("media".into())
-                .spawn(move || windows_impl::run(shared, _rx));
+                .spawn(move || backend::run(tracker, _rx));
         }
-        Self { state, commands: tx }
+        Self { state, lyrics, commands: tx }
     }
 
     /// Lit l'état courant (sans copier la pochette, partagée par `Arc`).
     pub fn with<R>(&self, f: impl FnOnce(Option<&NowPlaying>) -> R) -> R {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        f(guard.as_ref())
+        f(lock(&self.state).as_ref())
+    }
+
+    /// Paroles du morceau `version`, si elles sont prêtes.
+    pub fn lyrics_for(&self, version: u64) -> LyricsState {
+        let guard = lock(&self.lyrics);
+        if guard.0 == version {
+            guard.1.clone()
+        } else {
+            LyricsState::Loading
+        }
     }
 
     pub fn send(&self, cmd: MediaCommand) {
@@ -64,7 +110,6 @@ impl Media {
 }
 
 /// Couleur dominante : moyenne pondérée par la saturation, puis éclaircie.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn dominant_color(rgba: &[u8]) -> [u8; 3] {
     let (mut sum, mut weight) = ([0f64; 3], 0f64);
     for px in rgba.chunks_exact(4) {
@@ -85,12 +130,102 @@ pub fn dominant_color(rgba: &[u8]) -> [u8; 3] {
     avg.map(|c| (c / max * 230.0).clamp(0.0, 255.0) as u8)
 }
 
+/// Décode une image (JPEG/PNG) en vignette RGBA.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn decode_artwork(bytes: &[u8]) -> Option<Artwork> {
+    let img = image::load_from_memory(bytes).ok()?.thumbnail(160, 160).to_rgba8();
+    let (width, height) = (img.width() as usize, img.height() as usize);
+    let rgba = img.into_raw();
+    let dominant = dominant_color(&rgba);
+    Some(Artwork { rgba, width, height, dominant })
+}
+
+/// Relevé brut d'un backend.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+struct RawTrack {
+    title: String,
+    artist: String,
+    playing: bool,
+    position_s: f32,
+    duration_s: Option<f32>,
+}
+
+/// Logique commune : détecte les changements de morceau, garde la pochette,
+/// lance la recherche des paroles.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+struct Tracker {
+    state: Arc<Mutex<Option<NowPlaying>>>,
+    lyrics: SharedLyrics,
+    last_key: String,
+    version: u64,
+    art: Option<Arc<Artwork>>,
+    art_tries: u32,
+    fetch_lyrics: bool,
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+impl Tracker {
+    fn new(state: Arc<Mutex<Option<NowPlaying>>>, lyrics: SharedLyrics) -> Self {
+        Self { state, lyrics, last_key: String::new(), version: 0, art: None, art_tries: 0, fetch_lyrics: true }
+    }
+
+    /// `load_art` n'est appelé que si la pochette manque encore.
+    fn update(&mut self, raw: Option<RawTrack>, load_art: impl FnOnce() -> Option<Artwork>) {
+        let next = raw.filter(|r| !r.title.is_empty()).map(|r| {
+            let key = format!("{}\u{1}{}", r.title, r.artist);
+            if key != self.last_key {
+                self.last_key = key;
+                self.version += 1;
+                self.art = None;
+                self.art_tries = 0;
+                self.start_lyrics_fetch(&r);
+            }
+            // La pochette arrive parfois un peu après le titre : quelques essais.
+            if self.art.is_none() && self.art_tries < 6 {
+                self.art_tries += 1;
+                self.art = load_art().map(Arc::new);
+            }
+            NowPlaying {
+                title: r.title,
+                artist: r.artist,
+                playing: r.playing,
+                art: self.art.clone(),
+                version: self.version,
+                position_s: r.position_s,
+                position_at: Instant::now(),
+                duration_s: r.duration_s,
+            }
+        });
+        if next.is_none() {
+            self.last_key.clear();
+        }
+        *lock(&self.state) = next;
+    }
+
+    fn start_lyrics_fetch(&self, r: &RawTrack) {
+        let version = self.version;
+        *lock(&self.lyrics) = (version, LyricsState::Loading);
+        if !self.fetch_lyrics {
+            return;
+        }
+        let shared = self.lyrics.clone();
+        let (title, artist, duration) = (r.title.clone(), r.artist.clone(), r.duration_s);
+        let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
+            let found = lyrics::fetch(&title, &artist, duration);
+            let mut guard = lock(&shared);
+            // Le morceau a pu changer pendant la recherche.
+            if guard.0 == version {
+                guard.1 = found.map_or(LyricsState::NotFound, |l| LyricsState::Found(Arc::new(l)));
+            }
+        });
+    }
+}
+
 #[cfg(windows)]
-mod windows_impl {
-    use super::{dominant_color, Artwork, MediaCommand, NowPlaying};
+mod backend {
+    use super::{decode_artwork, MediaCommand, RawTrack, Tracker};
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
@@ -100,7 +235,8 @@ mod windows_impl {
     use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
-    const ART_SIZE: u32 = 160;
+    /// Écart entre l'époque Windows (1601) et l'époque Unix (1970), en ticks de 100 ns.
+    const EPOCH_DIFF_TICKS: i64 = 116_444_736_000_000_000;
 
     /// Session Spotify si elle existe, sinon la session active.
     fn pick_session(manager: &Manager) -> Option<Session> {
@@ -115,7 +251,7 @@ mod windows_impl {
         manager.GetCurrentSession().ok()
     }
 
-    fn load_artwork(reference: &IRandomAccessStreamReference) -> windows::core::Result<Option<Artwork>> {
+    fn load_artwork(reference: &IRandomAccessStreamReference) -> windows::core::Result<Option<super::Artwork>> {
         let stream = reference.OpenReadAsync()?.join()?;
         let size = stream.Size()? as u32;
         if size == 0 {
@@ -125,15 +261,39 @@ mod windows_impl {
         reader.LoadAsync(size)?.join()?;
         let mut bytes = vec![0u8; size as usize];
         reader.ReadBytes(&mut bytes)?;
-        let Ok(img) = image::load_from_memory(&bytes) else { return Ok(None) };
-        let img = img.thumbnail(ART_SIZE, ART_SIZE).to_rgba8();
-        let (width, height) = (img.width() as usize, img.height() as usize);
-        let rgba = img.into_raw();
-        let dominant = dominant_color(&rgba);
-        Ok(Some(Artwork { rgba, width, height, dominant }))
+        Ok(decode_artwork(&bytes))
     }
 
-    pub fn run(state: Arc<Mutex<Option<NowPlaying>>>, commands: Receiver<MediaCommand>) {
+    fn read(s: &Session) -> Option<(RawTrack, Option<IRandomAccessStreamReference>)> {
+        let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let title = props.Title().ok()?.to_string_lossy();
+        let artist = props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default();
+        let playing = s
+            .GetPlaybackInfo()
+            .and_then(|i| i.PlaybackStatus())
+            .map(|st| st == Status::Playing)
+            .unwrap_or(false);
+        let (mut position_s, mut duration_s) = (0.0, None);
+        if let Ok(tl) = s.GetTimelineProperties() {
+            let secs = |ticks: i64| ticks as f32 / 1e7;
+            position_s = tl.Position().map(|p| secs(p.Duration)).unwrap_or(0.0);
+            duration_s = tl.EndTime().ok().map(|e| secs(e.Duration)).filter(|d| *d > 0.0);
+            // Windows donne la position au moment de la dernière mise à jour : on avance.
+            if playing {
+                if let (Ok(updated), Ok(now)) = (tl.LastUpdatedTime(), SystemTime::now().duration_since(UNIX_EPOCH)) {
+                    let now_ticks = (now.as_nanos() / 100) as i64 + EPOCH_DIFF_TICKS;
+                    let elapsed = secs(now_ticks - updated.UniversalTime);
+                    if (0.0..3_600.0).contains(&elapsed) {
+                        position_s += elapsed;
+                    }
+                }
+            }
+        }
+        let track = RawTrack { title, artist, playing, position_s, duration_s };
+        Some((track, props.Thumbnail().ok()))
+    }
+
+    pub fn run(mut tracker: Tracker, commands: Receiver<MediaCommand>) {
         // SAFETY : initialise WinRT pour ce thread (appartement multithread).
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         let manager = loop {
@@ -142,52 +302,14 @@ mod windows_impl {
                 Err(_) => std::thread::sleep(Duration::from_secs(5)),
             }
         };
-
-        let mut last_key = String::new();
-        let mut version = 0u64;
-        let mut art: Option<Arc<Artwork>> = None;
-        let mut art_tries = 0;
         loop {
             let session = pick_session(&manager);
-            let info = session.as_ref().and_then(|s| {
-                let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-                let title = props.Title().ok()?.to_string_lossy();
-                let artist = props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default();
-                let playing = s
-                    .GetPlaybackInfo()
-                    .and_then(|i| i.PlaybackStatus())
-                    .map(|st| st == Status::Playing)
-                    .unwrap_or(false);
-                Some((title, artist, playing, props.Thumbnail().ok()))
-            });
+            let (raw, thumb) = match session.as_ref().and_then(read) {
+                Some((r, t)) => (Some(r), t),
+                None => (None, None),
+            };
+            tracker.update(raw, || thumb.and_then(|t| load_artwork(&t).ok().flatten()));
 
-            let next = info.and_then(|(title, artist, playing, thumb)| {
-                if title.is_empty() {
-                    return None;
-                }
-                let key = format!("{title}\u{1}{artist}");
-                if key != last_key {
-                    last_key = key;
-                    art = None;
-                    art_tries = 0;
-                    version += 1;
-                }
-                // La pochette arrive parfois un peu après le titre : quelques essais.
-                if art.is_none() && art_tries < 6 {
-                    art_tries += 1;
-                    art = thumb.and_then(|t| load_artwork(&t).ok().flatten()).map(Arc::new);
-                    if art.is_some() {
-                        version += 1;
-                    }
-                }
-                Some(NowPlaying { title, artist, playing, art: art.clone(), version })
-            });
-            if next.is_none() {
-                last_key.clear();
-            }
-            *state.lock().unwrap_or_else(|e| e.into_inner()) = next;
-
-            // Attend la prochaine commande, ou 500 ms.
             match commands.recv_timeout(Duration::from_millis(500)) {
                 Ok(cmd) => {
                     if let Some(s) = &session {
@@ -198,6 +320,83 @@ mod windows_impl {
                         };
                         let _ = op.and_then(|o| o.join());
                     }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod backend {
+    use super::{decode_artwork, MediaCommand, RawTrack, Tracker};
+    use std::process::Command;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
+    use std::time::Duration;
+
+    // « if application … is running » évite de lancer Spotify s'il est fermé.
+    const QUERY: &str = r#"
+if application "Spotify" is running then
+    tell application "Spotify"
+        set t to current track
+        return (name of t) & tab & (artist of t) & tab & (player state as string) & tab & (player position as string) & tab & ((duration of t) as string) & tab & (artwork url of t)
+    end tell
+end if
+return ""
+"#;
+
+    fn osascript(script: &str) -> Option<String> {
+        let out = Command::new("osascript").arg("-e").arg(script).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Les nombres AppleScript suivent la langue du système (« 12,5 » en français).
+    fn number(s: &str) -> Option<f32> {
+        s.trim().replace(',', ".").parse().ok()
+    }
+
+    fn read() -> Option<(RawTrack, String)> {
+        let out = osascript(QUERY)?;
+        let fields: Vec<&str> = out.split('\t').collect();
+        let [title, artist, state, position, duration, art_url] = fields[..] else { return None };
+        let track = RawTrack {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            playing: state == "playing",
+            position_s: number(position).unwrap_or(0.0),
+            // Spotify donne la durée en millisecondes.
+            duration_s: number(duration).map(|ms| ms / 1000.0).filter(|d| *d > 0.0),
+        };
+        Some((track, art_url.to_string()))
+    }
+
+    fn download(url: &str) -> Option<Vec<u8>> {
+        let out = Command::new("curl").args(["-sSL", "--fail", "--max-time", "10", url]).output().ok()?;
+        out.status.success().then_some(out.stdout)
+    }
+
+    pub fn run(mut tracker: Tracker, commands: Receiver<MediaCommand>) {
+        loop {
+            let (raw, url) = match read() {
+                Some((r, u)) => (Some(r), u),
+                None => (None, String::new()),
+            };
+            tracker.update(raw, || {
+                if url.starts_with("http") {
+                    download(&url).and_then(|b| decode_artwork(&b))
+                } else {
+                    None
+                }
+            });
+            match commands.recv_timeout(Duration::from_millis(1_000)) {
+                Ok(cmd) => {
+                    let verb = match cmd {
+                        MediaCommand::PlayPause => "playpause",
+                        MediaCommand::Next => "next track",
+                        MediaCommand::Previous => "previous track",
+                    };
+                    let _ = osascript(&format!("tell application \"Spotify\" to {verb}"));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -222,5 +421,19 @@ mod tests {
         }
         let [r, g, b] = dominant_color(&px);
         assert!(r > g + 60 && r > b + 60, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn tracker_bumps_version_on_new_track_only() {
+        let state = Arc::new(Mutex::new(None));
+        let lyrics = Arc::new(Mutex::new((0, LyricsState::NotFound)));
+        let mut t = Tracker::new(state.clone(), lyrics);
+        t.fetch_lyrics = false;
+        let raw = |title: &str| RawTrack { title: title.into(), artist: "A".into(), playing: true, position_s: 1.0, duration_s: None };
+        t.update(Some(raw("Un")), || None);
+        t.update(Some(raw("Un")), || None);
+        assert_eq!(state.lock().unwrap().as_ref().unwrap().version, 1);
+        t.update(Some(raw("Deux")), || None);
+        assert_eq!(state.lock().unwrap().as_ref().unwrap().version, 2);
     }
 }

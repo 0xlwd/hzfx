@@ -71,11 +71,19 @@ impl Coeffs {
         )
     }
 
-    /// Plateau grave (pente S = 1).
+    /// Plateau grave (pente S = 1, soit Q = 1/√2).
     pub fn low_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
+        Self::low_shelf_q(sr, freq, gain_db, std::f32::consts::FRAC_1_SQRT_2)
+    }
+
+    /// Plateau aigu (pente S = 1, soit Q = 1/√2).
+    pub fn high_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
+        Self::high_shelf_q(sr, freq, gain_db, std::f32::consts::FRAC_1_SQRT_2)
+    }
+
+    pub fn low_shelf_q(sr: f32, freq: f32, gain_db: f32, q: f32) -> Self {
         let a = 10f32.powf(gain_db / 40.0);
-        let (cos, _, sin) = Self::w0_alpha(sr, freq, 1.0);
-        let alpha = sin / 2.0 * 2f32.sqrt();
+        let (cos, alpha, _) = Self::w0_alpha(sr, freq, q);
         let sq = 2.0 * a.sqrt() * alpha;
         Self::normalize(
             a * ((a + 1.0) - (a - 1.0) * cos + sq),
@@ -87,11 +95,9 @@ impl Coeffs {
         )
     }
 
-    /// Plateau aigu (pente S = 1).
-    pub fn high_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
+    pub fn high_shelf_q(sr: f32, freq: f32, gain_db: f32, q: f32) -> Self {
         let a = 10f32.powf(gain_db / 40.0);
-        let (cos, _, sin) = Self::w0_alpha(sr, freq, 1.0);
-        let alpha = sin / 2.0 * 2f32.sqrt();
+        let (cos, alpha, _) = Self::w0_alpha(sr, freq, q);
         let sq = 2.0 * a.sqrt() * alpha;
         Self::normalize(
             a * ((a + 1.0) + (a - 1.0) * cos + sq),
@@ -101,6 +107,17 @@ impl Coeffs {
             2.0 * ((a - 1.0) - (a + 1.0) * cos),
             (a + 1.0) - (a - 1.0) * cos - sq,
         )
+    }
+
+    /// Gain (dB) de ce filtre à la fréquence `freq`, pour tracer les courbes d'EQ.
+    pub fn magnitude_db(&self, sr: f32, freq: f32) -> f32 {
+        let w = 2.0 * std::f64::consts::PI * freq as f64 / sr as f64;
+        let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+        let (b0, b1, b2) = (self.b0 as f64, self.b1 as f64, self.b2 as f64);
+        let (a1, a2) = (self.a1 as f64, self.a2 as f64);
+        let num = (b0 + b1 * c1 + b2 * c2).powi(2) + (b1 * s1 + b2 * s2).powi(2);
+        let den = (1.0 + a1 * c1 + a2 * c2).powi(2) + (a1 * s1 + a2 * s2).powi(2);
+        (10.0 * (num / den).max(1e-20).log10()) as f32
     }
 }
 

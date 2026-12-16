@@ -44,7 +44,7 @@ mod tests {
     #[ignore]
     fn export_icon() {
         std::fs::create_dir_all("target/icon").unwrap();
-        for size in [16, 24, 32, 48, 64, 128, 256] {
+        for size in [16, 24, 32, 48, 64, 128, 256, 1024] {
             let (px, _) = super::rgba(size);
             std::fs::write(format!("target/icon/{size}.rgba"), px).unwrap();
         }

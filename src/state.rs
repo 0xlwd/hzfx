@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::audio::{self, DeviceEntry, Engine};
 use crate::config::Config;
 use crate::media::Media;
-use crate::params::{Meters, Params, Settings};
+use crate::params::{CustomPreset, FilterSet, Meters, Params, Settings};
 use crate::platform::{self, Platform};
 use crate::updater::Updater;
 
@@ -29,6 +29,12 @@ pub struct Core {
     pub autostart: bool,
     /// Index de la couleur d'accent (voir `ui::ACCENTS`).
     pub accent: usize,
+    pub user_eq: FilterSet,
+    pub headphone: FilterSet,
+    pub headphone_source: Option<String>,
+    /// Remarques du dernier import APO (lignes non reprises…).
+    pub import_notes: Vec<String>,
+    pub custom_presets: Vec<CustomPreset>,
     /// Demande de fermeture complète (et pas seulement de la fenêtre).
     pub quit: bool,
     /// Morceau en cours, lu en tâche de fond.
@@ -37,6 +43,11 @@ pub struct Core {
     pub updater: Updater,
     /// Fenêtre en mode compact (gardé si on ferme puis rouvre la fenêtre).
     pub mini: bool,
+    /// Panneau latéral ouvert, et onglet affiché.
+    pub panel_open: bool,
+    pub panel_tab: usize,
+    /// Visualiseur plein écran.
+    pub visualizer: bool,
     saved: Config,
     dirty_since: Option<Instant>,
 }
@@ -58,16 +69,26 @@ impl Core {
             platform,
             autostart: platform::autostart_enabled(),
             accent: saved.accent,
+            user_eq: saved.user_eq.clone(),
+            headphone: saved.headphone.clone(),
+            headphone_source: saved.headphone_source.clone(),
+            import_notes: Vec::new(),
+            custom_presets: saved.custom_presets.clone(),
             quit: false,
             media: Media::start(),
             updater: Updater::start(),
             mini: false,
+            panel_open: false,
+            panel_tab: 0,
+            visualizer: false,
             saved,
             dirty_since: None,
         };
         if let Some(p) = &core.platform {
             p.set_radio_checked(settings.radio_on);
         }
+        core.params.user_eq.set(core.user_eq.clone());
+        core.params.headphone.set(core.headphone.clone());
         core.refresh_devices();
         if core.sel_in.is_some() && core.sel_out.is_some() {
             core.start();
@@ -83,7 +104,11 @@ impl Core {
         self.engine = None;
         self.inputs = audio::list_inputs();
         self.outputs = audio::list_outputs();
-        let is_cable = |n: &str| n.to_lowercase().contains("cable");
+        // Câble virtuel : VB-CABLE sur Windows, BlackHole sur Mac.
+        let is_cable = |n: &str| {
+            let n = n.to_lowercase();
+            n.contains("cable") || n.contains("blackhole")
+        };
         let find = |list: &[DeviceEntry], name: &Option<String>| {
             name.as_ref().and_then(|n| list.iter().position(|d| &d.name == n))
         };
@@ -91,6 +116,7 @@ impl Core {
         // D'abord les périphériques choisis la dernière fois, sinon on devine.
         self.sel_in = find(&self.inputs, &self.saved.input)
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("cable output")))
+            .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("blackhole")))
             .or_else(|| self.inputs.iter().position(|d| is_cable(&d.name)));
 
         let default_out = audio::default_output_name().filter(|n| !is_cable(n));
@@ -99,7 +125,11 @@ impl Core {
             .or_else(|| self.outputs.iter().position(|d| !is_cable(&d.name)));
 
         self.status = if self.sel_in.is_none() {
-            "Câble virtuel introuvable. Installe VB-CABLE (voir le README).".into()
+            if cfg!(target_os = "macos") {
+                "BlackHole introuvable. Installe BlackHole 2ch (voir le README).".into()
+            } else {
+                "Câble virtuel introuvable. Installe VB-CABLE (voir le README).".into()
+            }
         } else {
             String::new()
         };
@@ -157,6 +187,52 @@ impl Core {
         }
     }
 
+    pub fn set_user_eq(&mut self, eq: FilterSet) {
+        if eq != self.user_eq {
+            self.params.user_eq.set(eq.clone());
+            self.user_eq = eq;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_headphone(&mut self, set: FilterSet, source: Option<String>) {
+        self.params.headphone.set(set.clone());
+        self.headphone = set;
+        self.headphone_source = source;
+        self.mark_dirty();
+    }
+
+    /// Importe une config Equalizer APO comme correction casque.
+    pub fn import_apo(&mut self, path: &std::path::Path) {
+        match crate::apo::import_file(path) {
+            Ok(import) => {
+                self.import_notes = import.warnings;
+                self.set_headphone(import.set, Some(path.display().to_string()));
+            }
+            Err(e) => self.import_notes = vec![e],
+        }
+    }
+
+    pub fn save_custom_preset(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let tone = self.settings.tone();
+        match self.custom_presets.iter_mut().find(|p| p.name == name) {
+            Some(p) => p.tone = tone,
+            None => self.custom_presets.push(CustomPreset { name: name.to_string(), tone }),
+        }
+        self.mark_dirty();
+    }
+
+    pub fn delete_custom_preset(&mut self, index: usize) {
+        if index < self.custom_presets.len() {
+            self.custom_presets.remove(index);
+            self.mark_dirty();
+        }
+    }
+
     pub fn toggle_radio(&mut self) {
         let mut s = self.settings;
         s.radio_on = !s.radio_on;
@@ -180,6 +256,10 @@ impl Core {
             input: self.sel_in.map(|i| self.inputs[i].name.clone()).or(self.saved.input.clone()),
             output: self.sel_out.map(|i| self.outputs[i].name.clone()).or(self.saved.output.clone()),
             accent: self.accent,
+            user_eq: self.user_eq.clone(),
+            headphone: self.headphone.clone(),
+            headphone_source: self.headphone_source.clone(),
+            custom_presets: self.custom_presets.clone(),
         }
     }
 

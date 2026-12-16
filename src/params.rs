@@ -1,6 +1,7 @@
 //! Réglages et mesures partagés entre l'UI et le thread audio, sans verrou.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 /// Un f32 atomique (stocké sous forme de bits dans un AtomicU32).
 pub struct AtomicF32(AtomicU32);
@@ -31,7 +32,83 @@ impl Default for AtomicF32 {
 }
 
 /// Nombre de bandes de l'analyseur de spectre.
-pub const SPECTRUM_BANDS: usize = 20;
+pub const SPECTRUM_BANDS: usize = 32;
+/// Nombre maximal de filtres par banc (EQ ou correction casque).
+pub const MAX_FILTERS: usize = 64;
+
+// --- Bancs de filtres (EQ perso, correction casque) -------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterKind {
+    Peak,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqBand {
+    pub kind: FilterKind,
+    pub freq: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+/// Une liste de filtres en série, avec un pré-ampli.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilterSet {
+    pub enabled: bool,
+    pub preamp_db: f32,
+    pub bands: Vec<EqBand>,
+}
+
+impl FilterSet {
+    /// EQ perso par défaut : 6 bandes à plat.
+    pub fn default_user_eq() -> Self {
+        let band = |kind, freq, q| EqBand { kind, freq, gain_db: 0.0, q };
+        Self {
+            enabled: true,
+            preamp_db: 0.0,
+            bands: vec![
+                band(FilterKind::LowShelf, 80.0, 0.71),
+                band(FilterKind::Peak, 250.0, 1.0),
+                band(FilterKind::Peak, 1_000.0, 1.0),
+                band(FilterKind::Peak, 3_000.0, 1.0),
+                band(FilterKind::Peak, 6_000.0, 1.0),
+                band(FilterKind::HighShelf, 10_000.0, 0.71),
+            ],
+        }
+    }
+}
+
+/// Banc de filtres partagé avec le thread audio. L'UI écrit sous verrou et
+/// incrémente la version ; le thread audio ne fait qu'un `try_lock` quand la
+/// version change, il n'attend donc jamais.
+pub struct SharedFilters {
+    version: AtomicU32,
+    data: Mutex<FilterSet>,
+}
+
+impl SharedFilters {
+    pub fn new(set: FilterSet) -> Self {
+        Self { version: AtomicU32::new(1), data: Mutex::new(set) }
+    }
+
+    pub fn set(&self, set: FilterSet) {
+        *self.data.lock().unwrap_or_else(|e| e.into_inner()) = set;
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    /// Accès sans attente : None si l'UI est en train d'écrire.
+    pub fn try_read(&self) -> Option<MutexGuard<'_, FilterSet>> {
+        self.data.try_lock().ok()
+    }
+}
 /// Nombre de bandes du compresseur.
 pub const COMP_BANDS: usize = 5;
 
@@ -56,10 +133,15 @@ pub struct Settings {
     pub brilliance: f32,
     /// Volume de sortie du son traité, en dB (pour comparer à volume égal).
     pub out_db: f32,
+    /// Niveau visé par le volume auto, en LUFS.
+    pub agc_target_lufs: f32,
+    /// Ramène automatiquement le son traité au volume de l'original.
+    pub match_loudness: bool,
 }
 
-pub struct Preset {
-    pub name: &'static str,
+/// La « couleur » d'un réglage : tout ce qu'un preset change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
     pub drive_db: f32,
     pub bass_db: f32,
     pub treble_db: f32,
@@ -70,41 +152,90 @@ pub struct Preset {
     pub brilliance: f32,
 }
 
+impl Tone {
+    pub fn close_to(&self, o: &Tone) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        close(self.drive_db, o.drive_db)
+            && close(self.bass_db, o.bass_db)
+            && close(self.treble_db, o.treble_db)
+            && close(self.compression, o.compression)
+            && close(self.clip, o.clip)
+            && close(self.width, o.width)
+            && close(self.bass_boost, o.bass_boost)
+            && close(self.brilliance, o.brilliance)
+    }
+
+    /// Valeurs séparées par des virgules (sauvegarde des presets perso).
+    pub fn to_csv(&self) -> String {
+        let v = [self.drive_db, self.bass_db, self.treble_db, self.compression, self.clip, self.width, self.bass_boost, self.brilliance];
+        v.map(|x| x.to_string()).join(",")
+    }
+
+    pub fn from_csv(s: &str) -> Option<Self> {
+        let v: Vec<f32> = s.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+        let [drive_db, bass_db, treble_db, compression, clip, width, bass_boost, brilliance] = v[..] else { return None };
+        Some(Self { drive_db, bass_db, treble_db, compression, clip, width, bass_boost, brilliance })
+    }
+}
+
+pub struct Preset {
+    pub name: &'static str,
+    pub tone: Tone,
+}
+
+/// Preset créé par l'utilisateur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomPreset {
+    pub name: String,
+    pub tone: Tone,
+}
+
+const fn tone(drive_db: f32, bass_db: f32, treble_db: f32, compression: f32, clip: f32, width: f32, bass_boost: f32, brilliance: f32) -> Tone {
+    Tone { drive_db, bass_db, treble_db, compression, clip, width, bass_boost, brilliance }
+}
+
 pub const PRESETS: [Preset; 3] = [
-    Preset { name: "Doux", drive_db: -2.0, bass_db: 2.0, treble_db: 1.5, compression: 0.35, clip: 0.15, width: 1.05, bass_boost: 0.1, brilliance: 0.15 },
-    Preset { name: "Pop FM", drive_db: 0.0, bass_db: 4.0, treble_db: 3.0, compression: 0.6, clip: 0.4, width: 1.15, bass_boost: 0.25, brilliance: 0.35 },
-    Preset { name: "Urbain", drive_db: 3.0, bass_db: 7.0, treble_db: 3.5, compression: 0.8, clip: 0.65, width: 1.25, bass_boost: 0.55, brilliance: 0.3 },
+    Preset { name: "Doux", tone: tone(-2.0, 2.0, 1.5, 0.35, 0.15, 1.05, 0.1, 0.15) },
+    Preset { name: "Pop FM", tone: tone(0.0, 4.0, 3.0, 0.6, 0.4, 1.15, 0.25, 0.35) },
+    Preset { name: "Urbain", tone: tone(3.0, 7.0, 3.5, 0.8, 0.65, 1.25, 0.55, 0.3) },
 ];
 
 /// Index du preset utilisé au premier lancement.
 pub const DEFAULT_PRESET: usize = 1;
 
 impl Settings {
-    pub fn with_preset(mut self, p: &Preset) -> Self {
-        self.drive_db = p.drive_db;
-        self.bass_db = p.bass_db;
-        self.treble_db = p.treble_db;
-        self.compression = p.compression;
-        self.clip = p.clip;
-        self.width = p.width;
-        self.bass_boost = p.bass_boost;
-        self.brilliance = p.brilliance;
+    pub fn tone(&self) -> Tone {
+        Tone {
+            drive_db: self.drive_db,
+            bass_db: self.bass_db,
+            treble_db: self.treble_db,
+            compression: self.compression,
+            clip: self.clip,
+            width: self.width,
+            bass_boost: self.bass_boost,
+            brilliance: self.brilliance,
+        }
+    }
+
+    pub fn with_tone(mut self, t: Tone) -> Self {
+        self.drive_db = t.drive_db;
+        self.bass_db = t.bass_db;
+        self.treble_db = t.treble_db;
+        self.compression = t.compression;
+        self.clip = t.clip;
+        self.width = t.width;
+        self.bass_boost = t.bass_boost;
+        self.brilliance = t.brilliance;
         self
     }
 
-    /// Index du preset dont les réglages correspondent (à 0,01 près), s'il y en a un.
+    pub fn with_preset(self, p: &Preset) -> Self {
+        self.with_tone(p.tone)
+    }
+
+    /// Index du preset intégré qui correspond aux réglages, s'il y en a un.
     pub fn matching_preset(&self) -> Option<usize> {
-        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
-        PRESETS.iter().position(|p| {
-            close(self.drive_db, p.drive_db)
-                && close(self.bass_db, p.bass_db)
-                && close(self.treble_db, p.treble_db)
-                && close(self.compression, p.compression)
-                && close(self.clip, p.clip)
-                && close(self.width, p.width)
-                && close(self.bass_boost, p.bass_boost)
-                && close(self.brilliance, p.brilliance)
-        })
+        PRESETS.iter().position(|p| p.tone.close_to(&self.tone()))
     }
 }
 
@@ -122,6 +253,8 @@ impl Default for Settings {
             bass_boost: 0.0,
             brilliance: 0.0,
             out_db: 0.0,
+            agc_target_lufs: -16.0,
+            match_loudness: false,
         }
         .with_preset(&PRESETS[DEFAULT_PRESET])
     }
@@ -140,6 +273,10 @@ pub struct Params {
     pub bass_boost: AtomicF32,
     pub brilliance: AtomicF32,
     pub out_db: AtomicF32,
+    pub agc_target_lufs: AtomicF32,
+    pub match_loudness: AtomicBool,
+    pub user_eq: SharedFilters,
+    pub headphone: SharedFilters,
 }
 
 impl Params {
@@ -156,6 +293,10 @@ impl Params {
             bass_boost: AtomicF32::default(),
             brilliance: AtomicF32::default(),
             out_db: AtomicF32::default(),
+            agc_target_lufs: AtomicF32::default(),
+            match_loudness: AtomicBool::new(false),
+            user_eq: SharedFilters::new(FilterSet::default_user_eq()),
+            headphone: SharedFilters::new(FilterSet::default()),
         };
         p.apply(s);
         p
@@ -173,6 +314,8 @@ impl Params {
         self.bass_boost.set(s.bass_boost);
         self.brilliance.set(s.brilliance);
         self.out_db.set(s.out_db);
+        self.agc_target_lufs.set(s.agc_target_lufs);
+        self.match_loudness.store(s.match_loudness, Ordering::Relaxed);
     }
 }
 
@@ -191,6 +334,10 @@ pub struct Meters {
     pub gr: [AtomicF32; COMP_BANDS + 1],
     /// Gain actuel de l'AGC (dB, peut être négatif). Valeur instantanée, pas une crête.
     pub agc_gain_db: AtomicF32,
+    /// Volume perçu de la sortie (LUFS, fenêtre de 3 s). Valeur instantanée.
+    pub out_lufs: AtomicF32,
+    /// Correction appliquée par « volume égal » (dB). Valeur instantanée.
+    pub match_gain_db: AtomicF32,
     /// Niveau crête de chaque bande de l'analyseur (linéaire).
     pub spectrum: [AtomicF32; SPECTRUM_BANDS],
     /// Nombre de trous dans le flux (sortie plus rapide que l'entrée).

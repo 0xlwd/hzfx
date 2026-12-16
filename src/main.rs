@@ -1,10 +1,12 @@
 // Pas de console noire derrière la fenêtre en version release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apo;
 mod audio;
 mod config;
 mod dsp;
 mod icon;
+mod lyrics;
 mod media;
 mod params;
 mod platform;

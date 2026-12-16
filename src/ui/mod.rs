@@ -4,6 +4,10 @@
 //! potards qui glissent vers un preset, halo qui pulse au rythme de la musique et
 //! prend la couleur de la pochette, logo et spectre réactifs, transitions au survol.
 
+mod eq_graph;
+mod panel;
+mod visualizer;
+
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -66,9 +70,20 @@ fn accent_deep() -> Color32 {
 
 const RADIUS: u8 = 14;
 const PAD: f32 = 16.0;
-const FULL_SIZE: Vec2 = Vec2::new(720.0, 820.0);
-const FULL_MIN: Vec2 = Vec2::new(720.0, 480.0);
+const MAIN_W: f32 = 720.0;
+const PANEL_W: f32 = 460.0;
+const FULL_SIZE: Vec2 = Vec2::new(MAIN_W, 820.0);
+const MIN_H: f32 = 480.0;
 const MINI_SIZE: Vec2 = Vec2::new(600.0, 76.0);
+
+/// Disposition de la fenêtre.
+#[derive(Clone, Copy, PartialEq)]
+enum WindowMode {
+    Full,
+    Panel,
+    Mini,
+    Visualizer,
+}
 
 // --- Petits outils ----------------------------------------------------------------
 
@@ -341,6 +356,10 @@ enum WinButton {
     Close,
     Compact,
     Expand,
+    /// Ouvre / ferme le panneau latéral (icône de curseurs).
+    Panel,
+    /// Visualiseur plein écran (icône de coins).
+    Fullscreen,
 }
 
 /// Bouton de barre de titre, dessiné à la main.
@@ -372,6 +391,22 @@ fn window_button(ui: &mut egui::Ui, kind: WinButton) -> egui::Response {
         WinButton::Expand => {
             let outer = Rect::from_center_size(c, Vec2::new(12.0, 12.0));
             p.rect_stroke(outer, CornerRadius::same(2), stroke, StrokeKind::Middle);
+        }
+        WinButton::Panel => {
+            for (i, knob_x) in [(-1.0, 2.0), (0.0, -3.0), (1.0, 1.0)] {
+                let y = c.y + i * 4.5;
+                p.line_segment([Pos2::new(c.x - 6.0, y), Pos2::new(c.x + 6.0, y)], stroke);
+                p.circle_filled(Pos2::new(c.x + knob_x, y), 2.2, ink);
+            }
+        }
+        WinButton::Fullscreen => {
+            let d = 5.5;
+            let l = 3.5;
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = c + Vec2::new(sx * d, sy * d);
+                p.line_segment([corner, corner - Vec2::new(sx * l, 0.0)], stroke);
+                p.line_segment([corner, corner - Vec2::new(0.0, sy * l)], stroke);
+            }
         }
     }
     if response.hovered() {
@@ -534,6 +569,8 @@ pub struct RadioApp<'a> {
     out_db: [f32; 2],
     gr_db: [f32; COMP_BANDS + 1],
     agc_db: f32,
+    lufs: f32,
+    match_db: f32,
     spectrum: [f32; SPECTRUM_BANDS],
     peak_hold: [f32; SPECTRUM_BANDS],
     /// Énergie des graves, lissée : fait respirer le halo d'ambiance.
@@ -543,8 +580,14 @@ pub struct RadioApp<'a> {
     art: Option<ArtTexture>,
     /// Couleur du halo : celle de la pochette si possible, sinon l'accent.
     halo: Color32,
-    /// Mode compact effectivement appliqué à la fenêtre.
-    applied_mini: Option<bool>,
+    /// Disposition effectivement appliquée à la fenêtre.
+    applied_mode: Option<WindowMode>,
+    /// Ouverture animée du panneau latéral (0 à 1).
+    panel_t: f32,
+    new_preset_name: String,
+    /// Défilement animé des paroles (px).
+    lyrics_scroll: f32,
+    visualizer_since: f32,
     time: f32,
     demo: bool,
 }
@@ -581,13 +624,19 @@ impl<'a> RadioApp<'a> {
             out_db: [-60.0; 2],
             gr_db: [0.0; COMP_BANDS + 1],
             agc_db: 0.0,
+            lufs: -60.0,
+            match_db: 0.0,
             spectrum: [0.0; SPECTRUM_BANDS],
             peak_hold: [0.0; SPECTRUM_BANDS],
             bass_energy: 0.0,
             knob_shown,
             art,
             halo: accent(),
-            applied_mini: None,
+            applied_mode: None,
+            panel_t: 0.0,
+            new_preset_name: String::new(),
+            lyrics_scroll: 0.0,
+            visualizer_since: 0.0,
             time: 0.0,
             demo,
         }
@@ -604,6 +653,8 @@ impl<'a> RadioApp<'a> {
             g.set([6.0 * beat + 2.0, 4.0 + beat, 3.5, 4.5 + (t * 3.0).sin(), 2.5, 1.2 * beat][i]);
         }
         m.agc_gain_db.set(3.2 + 0.3 * (t * 0.5).sin());
+        m.out_lufs.set(-14.2 + 0.4 * (t * 0.7).sin());
+        m.match_gain_db.set(-5.3);
         for (i, s) in m.spectrum.iter().enumerate() {
             let f = i as f32 / SPECTRUM_BANDS as f32;
             let wobble = 0.5 + 0.5 * (t * 3.0 + i as f32 * 1.3).sin();
@@ -625,6 +676,8 @@ impl<'a> RadioApp<'a> {
             *shown = g.take().max(*shown - fall * 0.6).max(0.0);
         }
         self.agc_db = approach(self.agc_db, m.agc_gain_db.get(), 6.0, dt);
+        self.lufs = approach(self.lufs, m.out_lufs.get().max(-60.0), 4.0, dt);
+        self.match_db = approach(self.match_db, m.match_gain_db.get(), 6.0, dt);
         for i in 0..SPECTRUM_BANDS {
             let v = db_frac(lin_to_db(m.spectrum[i].take()), 48.0);
             self.spectrum[i] = v.max(self.spectrum[i] - 1.6 * dt);
@@ -684,25 +737,54 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Applique la taille et le niveau de fenêtre du mode (compact ou complet).
+    fn wanted_mode(&self) -> WindowMode {
+        if self.core.mini {
+            WindowMode::Mini
+        } else if self.core.visualizer {
+            WindowMode::Visualizer
+        } else if self.core.panel_open {
+            WindowMode::Panel
+        } else {
+            WindowMode::Full
+        }
+    }
+
+    /// Applique la taille, le niveau et le plein écran de la disposition voulue.
     fn apply_window_mode(&mut self, ctx: &egui::Context) {
-        let mini = self.core.mini;
-        if self.applied_mini == Some(mini) {
+        let mode = self.wanted_mode();
+        let previous = self.applied_mode;
+        if previous == Some(mode) {
             return;
         }
-        // Premier affichage en mode complet : la taille de départ suffit.
-        if self.applied_mini.is_some() || mini {
-            if mini {
-                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MINI_SIZE));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MINI_SIZE));
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(FULL_MIN));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(FULL_SIZE));
+        let height = ctx
+            .input(|i| i.viewport().inner_rect.map(|r| r.height()))
+            .filter(|h| *h >= MIN_H)
+            .unwrap_or(FULL_SIZE.y);
+        let cmd = |c| ctx.send_viewport_cmd(c);
+        if previous == Some(WindowMode::Visualizer) {
+            cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        match mode {
+            WindowMode::Mini => {
+                cmd(egui::ViewportCommand::MinInnerSize(MINI_SIZE));
+                cmd(egui::ViewportCommand::InnerSize(MINI_SIZE));
+                cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            }
+            WindowMode::Visualizer => {
+                self.visualizer_since = self.time;
+                cmd(egui::ViewportCommand::Fullscreen(true));
+            }
+            WindowMode::Full | WindowMode::Panel => {
+                // Premier affichage en mode complet : la taille de départ suffit.
+                if previous.is_some() || mode == WindowMode::Panel {
+                    let width = if mode == WindowMode::Panel { MAIN_W + PANEL_W } else { MAIN_W };
+                    cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                    cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(width, MIN_H)));
+                    cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
+                }
             }
         }
-        self.applied_mini = Some(mini);
+        self.applied_mode = Some(mode);
     }
 
     /// Opacité d'apparition d'une section : les cartes arrivent l'une après l'autre.
@@ -819,7 +901,7 @@ impl<'a> RadioApp<'a> {
         // À droite : marche / arrêt, puis compact, réduire et fermer.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 156.0, rect.top()), rect.right_bottom()))
+                .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 192.0, rect.top()), rect.right_bottom()))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 6.0;
@@ -835,6 +917,10 @@ impl<'a> RadioApp<'a> {
             }
         }
         right.add_space(8.0);
+        let panel_hint = if self.core.panel_open { "Fermer le panneau" } else { "Égaliseur, casque, presets, paroles, réglages" };
+        if window_button(&mut right, WinButton::Panel).on_hover_text(panel_hint).clicked() {
+            self.core.panel_open = !self.core.panel_open;
+        }
         if window_button(&mut right, WinButton::Compact).on_hover_text("Mode compact").clicked() {
             self.core.mini = true;
         }
@@ -907,8 +993,26 @@ impl<'a> RadioApp<'a> {
             text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 30.0), Align2::LEFT_TOP, "Lance un morceau dans Spotify", 12.0, MUTED);
         }
 
-        // Niveaux de sortie L / R.
+        // Volume égal + volume perçu.
+        let row_y = inner.bottom() - 48.0;
+        let mut toggle_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(Pos2::new(inner.left(), row_y - 11.0), Vec2::new(40.0, 22.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let mut matched = self.core.settings.match_loudness;
+        if toggle(&mut toggle_ui, &mut matched) {
+            let mut s = self.core.settings;
+            s.match_loudness = matched;
+            self.core.set_settings(s);
+        }
         let p = ui.painter();
+        let match_label = if matched { format!("Volume égal  {:+.1} dB", self.match_db) } else { "Volume égal".to_string() };
+        text(p, Pos2::new(inner.left() + 48.0, row_y), Align2::LEFT_CENTER, &match_label, 12.0, if matched { TEXT } else { MUTED });
+        let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
+        mono(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, MUTED);
+
+        // Niveaux de sortie L / R.
         for (i, ch) in ["L", "R"].iter().enumerate() {
             let y = inner.bottom() - 22.0 + i as f32 * 18.0;
             text(p, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, ch, 12.0, MUTED);
@@ -925,6 +1029,15 @@ impl<'a> RadioApp<'a> {
         glow(&spec_p, Pos2::new(spec.center().x, spec.bottom() - 40.0), spec.width() * 0.6, self.halo, radio * (0.25 + self.bass_energy * 1.6));
         let area = Rect::from_min_max(spec.min + Vec2::new(12.0, 14.0), Pos2::new(spec.right() - 12.0, spec.bottom() - 46.0));
         spectrum_bars(&spec_p, area, &self.spectrum, &self.peak_hold, radio, true);
+        // Bouton du visualiseur plein écran, dans le coin du spectre.
+        let mut corner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(Pos2::new(spec.right() - 36.0, spec.top() + 6.0), Vec2::splat(30.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+        );
+        if window_button(&mut corner, WinButton::Fullscreen).on_hover_text("Visualiseur plein écran").clicked() {
+            self.core.visualizer = true;
+        }
         // Repères de fréquence (bandes espacées en log de 40 Hz à 16 kHz).
         let bw = area.width() / SPECTRUM_BANDS as f32;
         for (label, hz) in [("60", 60.0f32), ("250", 250.0), ("1k", 1000.0), ("4k", 4000.0), ("16k", 16000.0)] {
@@ -1035,112 +1148,28 @@ impl<'a> RadioApp<'a> {
         });
     }
 
-    fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        let id = Id::NULL.with("settings_panel");
-        let open_by_default = self.core.sel_in.is_none();
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open_by_default);
-        let label = if state.is_open() { "Masquer les réglages" } else { "Réglages" };
-        if pill_button(ui, label, 170.0, false).clicked() {
-            state.toggle(ui);
-        }
-        state.show_body_unindented(ui, |ui| {
-            let mut restart = false;
-            egui::Frame::new()
-                .fill(CARD)
-                .stroke(Stroke::new(1.0, CARD_BORDER))
-                .corner_radius(CornerRadius::same(RADIUS))
-                .inner_margin(PAD)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    egui::Grid::new("devices").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-                        let core = &mut *self.core;
-                        ui.label(egui::RichText::new("Entrée").color(MUTED));
-                        let current = core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone());
-                        egui::ComboBox::from_id_salt("input").width(400.0).selected_text(current).show_ui(ui, |ui| {
-                            for (i, d) in core.inputs.iter().enumerate() {
-                                restart |= ui.selectable_value(&mut core.sel_in, Some(i), &d.name).changed();
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label(egui::RichText::new("Sortie").color(MUTED));
-                        let current = core.sel_out.map_or_else(|| "—".into(), |i| core.outputs[i].name.clone());
-                        egui::ComboBox::from_id_salt("output").width(400.0).selected_text(current).show_ui(ui, |ui| {
-                            for (i, d) in core.outputs.iter().enumerate() {
-                                restart |= ui.selectable_value(&mut core.sel_out, Some(i), &d.name).changed();
-                            }
-                        });
-                        ui.end_row();
-                    });
-                    if pill_button(ui, "Actualiser la liste", 160.0, false).clicked() {
-                        self.core.refresh_devices();
-                        restart = true;
-                    }
-
-                    ui.add_space(4.0);
-                    self.draw_accent_picker(ui);
-
-                    let update_text = match self.core.updater.state() {
-                        UpdateState::Checking => "recherche de mise à jour…".to_string(),
-                        UpdateState::UpToDate => "à jour".to_string(),
-                        UpdateState::Available { .. } => "mise à jour disponible".to_string(),
-                        UpdateState::Downloading => "téléchargement…".to_string(),
-                        UpdateState::Installed => "redémarrage…".to_string(),
-                        UpdateState::Unavailable(e) => format!("mises à jour indisponibles : {e}"),
-                        UpdateState::Failed(e) => format!("échec de la mise à jour : {e}"),
-                    };
-                    ui.label(egui::RichText::new(format!("Version {} · {update_text}", updater::short_commit())).color(MUTED).size(12.0));
-
-                    if platform::SUPPORTS_TRAY {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let mut on = self.core.autostart;
-                            if toggle(ui, &mut on) {
-                                self.core.set_autostart(on);
-                            }
-                            ui.label(egui::RichText::new("Lancer avec Windows (dans la zone de notification)").color(TEXT));
-                        });
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} bascule entre Original et Radio, même fenêtre fermée. Fermer la fenêtre laisse \
-                                 Radio FX actif dans la zone de notification.",
-                                platform::HOTKEY_LABEL
-                            ))
-                            .color(MUTED)
-                            .size(12.0),
-                        );
-                        if pill_button(ui, "Quitter Radio FX", 160.0, false).clicked() {
-                            self.core.quit = true;
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
-                });
-            if restart {
-                self.core.start();
-            }
-        });
-    }
-
     fn draw_full(&mut self, ui: &mut egui::Ui, dt: f32) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
 
-        // En-tête fixe : il sert aussi de barre de titre, il ne doit pas défiler.
+        // En-tête fixe sur toute la largeur : il sert aussi de barre de titre.
         let header_opacity = self.reveal(0);
         egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 14, top: 12, bottom: 0 }).show(ui, |ui| {
             ui.multiply_opacity(header_opacity);
             self.draw_header(ui);
         });
+        let body_top = ui.cursor().top();
 
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        // Colonne principale.
+        let main_rect = Rect::from_min_max(Pos2::new(full.left(), body_top), Pos2::new(full.left() + MAIN_W, full.bottom()));
+        let mut main = ui.new_child(egui::UiBuilder::new().max_rect(main_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        egui::ScrollArea::vertical().id_salt("main_scroll").auto_shrink(false).show(&mut main, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 8, bottom: 20 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
-                let sections: [fn(&mut Self, &mut egui::Ui, f32); 4] = [
+                let sections: [fn(&mut Self, &mut egui::Ui, f32); 3] = [
                     |a, ui, _| a.draw_monitor(ui),
                     |a, ui, dt| a.draw_knobs(ui, dt),
                     |a, ui, _| a.draw_dynamics(ui),
-                    |a, ui, _| a.draw_settings(ui),
                 ];
                 for (i, section) in sections.iter().enumerate() {
                     let opacity = self.reveal(i + 1);
@@ -1151,6 +1180,28 @@ impl<'a> RadioApp<'a> {
                 }
             });
         });
+
+        // Panneau latéral : glisse depuis la droite en apparaissant.
+        self.panel_t = approach(self.panel_t, if self.core.panel_open { 1.0 } else { 0.0 }, 14.0, dt);
+        if self.core.panel_open && full.width() > MAIN_W + 100.0 {
+            let t = ease_out_cubic(self.panel_t);
+            let offset = (1.0 - t) * 40.0;
+            let panel_rect = Rect::from_min_max(
+                Pos2::new(full.left() + MAIN_W + offset, body_top + 8.0),
+                Pos2::new(full.right() - 20.0 + offset, full.bottom() - 20.0),
+            );
+            let p = ui.painter();
+            p.rect_filled(panel_rect, CornerRadius::same(RADIUS), CARD.gamma_multiply(t));
+            p.rect_stroke(panel_rect, CornerRadius::same(RADIUS), Stroke::new(1.0, CARD_BORDER.gamma_multiply(t)), StrokeKind::Inside);
+            let mut panel = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(panel_rect.shrink(PAD))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            panel.set_clip_rect(panel_rect.shrink(2.0));
+            panel.multiply_opacity(t);
+            self.draw_panel(&mut panel);
+        }
 
         // Redimensionnement : bord du bas et coin bas-droit (plus de bordure système).
         let grip = Rect::from_min_max(full.right_bottom() - Vec2::splat(18.0), full.right_bottom());
@@ -1258,14 +1309,24 @@ impl eframe::App for RadioApp<'_> {
         ctx.request_repaint_after(Duration::from_millis(if live { 16 } else { 33 }));
 
         let full = ui.max_rect();
-        let window_radius = CornerRadius::same(12);
+        let window_radius = CornerRadius::same(if self.core.visualizer { 0 } else { 12 });
         ui.painter().rect_filled(full, window_radius, BG);
         ui.painter().rect_stroke(full, window_radius, Stroke::new(1.0, CARD_BORDER), StrokeKind::Inside);
 
-        if self.core.mini {
-            self.draw_mini(ui);
-        } else {
-            self.draw_full(ui, dt);
+        // Fichier de config APO glissé sur la fenêtre : import comme correction casque.
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            self.core.import_apo(&path);
+            self.core.panel_open = true;
+            self.core.panel_tab = 1;
+        }
+
+        match self.applied_mode.unwrap_or(WindowMode::Full) {
+            WindowMode::Mini => self.draw_mini(ui),
+            WindowMode::Visualizer => self.draw_visualizer(ui),
+            WindowMode::Full | WindowMode::Panel => self.draw_full(ui, dt),
         }
     }
 }

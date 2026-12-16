@@ -87,18 +87,25 @@ impl Updater {
     }
 }
 
-/// Extrait la valeur texte de la première clé `"key":"…"` d'un JSON simple.
+/// Depuis le JSON de la release : (commit noté dans la description, lien de l'exe).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn json_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let pattern = format!("\"{key}\":\"");
-    let start = json.find(&pattern)? + pattern.len();
-    let end = json[start..].find('"')?;
-    Some(&json[start..start + end])
+fn parse_release(json: &str) -> Result<(String, String), &'static str> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "Réponse illisible.")?;
+    let commit = v["body"]
+        .as_str()
+        .and_then(|b| b.trim().strip_prefix("commit: "))
+        .ok_or("Release sans numéro de commit.")?;
+    let url = v["assets"]
+        .as_array()
+        .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("radio-fx.exe")))
+        .and_then(|a| a["browser_download_url"].as_str())
+        .ok_or("Release sans exe Windows.")?;
+    Ok((commit.trim().to_string(), url.to_string()))
 }
 
 #[cfg(windows)]
 mod imp {
-    use super::{json_string, UpdateState, COMMIT};
+    use super::{parse_release, UpdateState, COMMIT};
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Command;
@@ -132,16 +139,10 @@ mod imp {
             }
             Err(e) => return UpdateState::Unavailable(e),
         };
-        let Some(remote) = json_string(&json, "body").and_then(|b| b.strip_prefix("commit: ")) else {
-            return UpdateState::Unavailable("Release sans numéro de commit.".into());
-        };
-        let Some(url) = json_string(&json, "browser_download_url") else {
-            return UpdateState::Unavailable("Release sans exe.".into());
-        };
-        if remote.trim() == COMMIT {
-            UpdateState::UpToDate
-        } else {
-            UpdateState::Available { url: url.to_string() }
+        match parse_release(&json) {
+            Ok((remote, _)) if remote == COMMIT => UpdateState::UpToDate,
+            Ok((_, url)) => UpdateState::Available { url },
+            Err(e) => UpdateState::Unavailable(e.into()),
         }
     }
 
@@ -182,10 +183,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_release_json() {
-        let json = r#"{"tag_name":"latest","body":"commit: abc123","assets":[{"name":"radio-fx.exe","browser_download_url":"https://example.com/radio-fx.exe"}]}"#;
-        assert_eq!(json_string(json, "body"), Some("commit: abc123"));
-        assert_eq!(json_string(json, "browser_download_url"), Some("https://example.com/radio-fx.exe"));
-        assert_eq!(json_string(json, "absent"), None);
+    fn reads_release_json_and_picks_the_exe() {
+        let json = r#"{"tag_name":"latest","body":"commit: abc123","assets":[
+            {"name":"radio-fx-macos.zip","browser_download_url":"https://example.com/radio-fx-macos.zip"},
+            {"name":"radio-fx.exe","browser_download_url":"https://example.com/radio-fx.exe"}]}"#;
+        assert_eq!(parse_release(json), Ok(("abc123".into(), "https://example.com/radio-fx.exe".into())));
+        assert!(parse_release(r#"{"body":"rien"}"#).is_err());
     }
 }
