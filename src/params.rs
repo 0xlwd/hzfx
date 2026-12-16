@@ -137,6 +137,8 @@ pub struct Settings {
     pub agc_target_lufs: f32,
     /// Ramène automatiquement le son traité au volume de l'original.
     pub match_loudness: bool,
+    /// Loudness : plus de graves et d'aigus quand le volume du système est bas.
+    pub loudness: bool,
 }
 
 /// La « couleur » d'un réglage : tout ce qu'un preset change.
@@ -194,10 +196,14 @@ const fn tone(drive_db: f32, bass_db: f32, treble_db: f32, compression: f32, cli
     Tone { drive_db, bass_db, treble_db, compression, clip, width, bass_boost, brilliance }
 }
 
-pub const PRESETS: [Preset; 3] = [
+pub const PRESETS: [Preset; 4] = [
     Preset { name: "Doux", tone: tone(-2.0, 2.0, 1.5, 0.35, 0.15, 1.05, 0.1, 0.15) },
     Preset { name: "Pop FM", tone: tone(0.0, 4.0, 3.0, 0.6, 0.4, 1.15, 0.25, 0.35) },
     Preset { name: "Urbain", tone: tone(3.0, 7.0, 3.5, 0.8, 0.65, 1.25, 0.55, 0.3) },
+    // Nuit : tout est ramené au même niveau, pour tout entendre à faible volume
+    // (dialogues compris) sans pics qui réveillent. Graves raisonnables, stéréo
+    // un peu resserrée pour un son plus « proche ».
+    Preset { name: "Nuit", tone: tone(4.0, 2.0, 2.5, 1.0, 0.35, 0.9, 0.35, 0.25) },
 ];
 
 /// Index du preset utilisé au premier lancement.
@@ -255,6 +261,7 @@ impl Default for Settings {
             out_db: 0.0,
             agc_target_lufs: -16.0,
             match_loudness: false,
+            loudness: false,
         }
         .with_preset(&PRESETS[DEFAULT_PRESET])
     }
@@ -275,6 +282,9 @@ pub struct Params {
     pub out_db: AtomicF32,
     pub agc_target_lufs: AtomicF32,
     pub match_loudness: AtomicBool,
+    pub loudness: AtomicBool,
+    /// Volume du système (dB, 0 = maximum), lu en tâche de fond sur Windows.
+    pub system_volume_db: AtomicF32,
     pub user_eq: SharedFilters,
     pub headphone: SharedFilters,
 }
@@ -295,6 +305,8 @@ impl Params {
             out_db: AtomicF32::default(),
             agc_target_lufs: AtomicF32::default(),
             match_loudness: AtomicBool::new(false),
+            loudness: AtomicBool::new(false),
+            system_volume_db: AtomicF32::default(),
             user_eq: SharedFilters::new(FilterSet::default_user_eq()),
             headphone: SharedFilters::new(FilterSet::default()),
         };
@@ -316,6 +328,7 @@ impl Params {
         self.out_db.set(s.out_db);
         self.agc_target_lufs.set(s.agc_target_lufs);
         self.match_loudness.store(s.match_loudness, Ordering::Relaxed);
+        self.loudness.store(s.loudness, Ordering::Relaxed);
     }
 }
 
@@ -338,6 +351,8 @@ pub struct Meters {
     pub out_lufs: AtomicF32,
     /// Correction appliquée par « volume égal » (dB). Valeur instantanée.
     pub match_gain_db: AtomicF32,
+    /// Renfort des graves appliqué par la loudness (dB). Valeur instantanée.
+    pub loudness_bass_db: AtomicF32,
     /// Niveau crête de chaque bande de l'analyseur (linéaire).
     pub spectrum: [AtomicF32; SPECTRUM_BANDS],
     /// Nombre de trous dans le flux (sortie plus rapide que l'entrée).

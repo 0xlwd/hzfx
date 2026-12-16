@@ -229,6 +229,35 @@ mod windows_impl {
         }
     }
 
+    /// Lit le volume de la sortie par défaut toutes les 500 ms (pour la loudness).
+    pub fn spawn_volume_watcher(params: std::sync::Arc<crate::params::Params>) {
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+        let _ = std::thread::Builder::new().name("volume".into()).spawn(move || {
+            // SAFETY : initialisation COM de ce thread, puis appels COM classiques sur
+            // des interfaces obtenues de Windows (comptage de références géré par `windows`).
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let enumerator: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+                loop {
+                    let db = enumerator.as_ref().and_then(|e| {
+                        // La sortie par défaut peut changer : on la redemande à chaque fois.
+                        let device = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+                        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+                        if volume.GetMute().map(|m| m.as_bool()).unwrap_or(false) {
+                            return Some(-60.0);
+                        }
+                        volume.GetMasterVolumeLevel().ok()
+                    });
+                    params.system_volume_db.set(db.unwrap_or(0.0));
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            }
+        });
+    }
+
     fn run_key(write: bool) -> std::io::Result<RegKey> {
         let flags = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, flags)
@@ -281,6 +310,8 @@ mod fallback {
     }
 
     pub fn trim_memory() {}
+
+    pub fn spawn_volume_watcher(_params: std::sync::Arc<crate::params::Params>) {}
 
     pub fn set_backdrop<W>(_window: &W, _blur: bool) -> bool {
         false

@@ -64,7 +64,9 @@ En plus, dans le panneau latéral :
 
 **Volume égal** ramène le son traité au même volume perçu que l'original, pour comparer honnêtement. Le volume perçu s'affiche en **LUFS** (l'unité des plateformes de streaming).
 
-Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en glissant verticalement ; **Maj** donne un réglage fin, le **double-clic** revient à la valeur du preset.
+Quatre presets : **Doux**, **Pop FM**, **Urbain** et **Nuit** (compression maximale : on entend tout à faible volume, sans pics).
+
+**Loudness automatique** (Windows, dans Réglages) : à bas volume, l'oreille perd les graves et les aigus. Radio FX lit le volume de Windows et les remonte d'autant plus qu'il est bas (jusqu'à +9 dB de graves et +4 dB d'aigus). Les potards se règlent en glissant verticalement ; **Maj** donne un réglage fin, le **double-clic** revient à la valeur du preset.
 
 ## Au quotidien
 
@@ -79,7 +81,7 @@ Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en gli
 - Si un périphérique est débranché, Radio FX **se reconnecte tout seul** dès qu'il revient.
 
 - Le **morceau en cours** (titre, artiste, pochette) s'affiche avec des boutons précédent / lecture / suivant. Ces infos viennent de l'API média de Windows : pas besoin de l'API Spotify. Le halo du spectre prend la couleur de la pochette.
-- Le **mode compact** (bouton à côté de réduire) transforme la fenêtre en petite barre toujours au premier plan. Double-clic dessus pour revenir au mode complet.
+- Le **mode compact** (bouton à côté de réduire) transforme la fenêtre en petite barre toujours au premier plan, avec pochette, boutons de lecture, progression et spectre. Double-clic dessus pour revenir au mode complet.
 - La **couleur d'accent** se choisit dans **Réglages**.
 
 - **Fermer la fenêtre** laisse Radio FX tourner dans la **zone de notification** : la fenêtre et son rendu graphique sont libérés, seul le moteur audio reste en mémoire. Clic sur l'icône pour la rouvrir, clic droit pour le menu.

@@ -4,7 +4,8 @@
 //! anticipation → volume de sortie (et « volume égal ») → mélange avec l'original
 //! → correction casque.
 //!
-//! L'EQ perso se place juste après l'EQ fixe, avant le volume auto.
+//! L'EQ perso se place juste après l'EQ fixe, avant le volume auto. La loudness
+//! se place juste avant le clipper, pour que le limiteur garde la marge.
 
 pub mod biquad;
 pub mod dynamics;
@@ -195,6 +196,10 @@ pub struct RadioChain {
     dry_meter: LoudnessMeter,
     wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
+    /// Loudness : plateau grave et plateau aigu par canal.
+    loudness: [[Biquad; 2]; 2],
+    /// Renfort des graves actuellement appliqué (dB), pour éviter de recalculer.
+    loudness_db: f32,
     /// Gain (linéaire) appliqué par « volume égal », lissé lentement.
     match_gain: f32,
     match_coeff: f32,
@@ -239,6 +244,8 @@ impl RadioChain {
             dry_meter: LoudnessMeter::new(sr),
             wet_meter: LoudnessMeter::new(sr),
             out_meter: LoudnessMeter::new(sr),
+            loudness: [[Biquad::new(Coeffs::low_shelf(sr, 100.0, 0.0)), Biquad::new(Coeffs::high_shelf(sr, 10_000.0, 0.0))]; 2],
+            loudness_db: 0.0,
             match_gain: 1.0,
             match_coeff: time_coeff(sr, 1_500.0),
             agc: Agc::new(sr),
@@ -280,6 +287,32 @@ impl RadioChain {
         self.snapshot = Some(s);
     }
 
+    /// Loudness : à bas volume, l'oreille perd surtout les graves (et un peu les
+    /// aigus). On les remonte d'autant plus que le volume du système est bas :
+    /// rien au-dessus de −6 dB, jusqu'à +9 dB de graves et +4 dB d'aigus à −36 dB.
+    pub fn loudness_for(volume_db: f32) -> (f32, f32) {
+        let amount = ((-volume_db - 6.0) / 30.0).clamp(0.0, 1.0);
+        (9.0 * amount, 4.0 * amount)
+    }
+
+    fn update_loudness(&mut self, params: &Params) {
+        let (bass, treble) = if params.loudness.load(Ordering::Relaxed) {
+            Self::loudness_for(params.system_volume_db.get())
+        } else {
+            (0.0, 0.0)
+        };
+        // Recalcule seulement si le renfort bouge d'au moins 0,25 dB.
+        if (bass - self.loudness_db).abs() < 0.25 {
+            return;
+        }
+        self.loudness_db = bass;
+        let (low, high) = (Coeffs::low_shelf(self.sr, 100.0, bass), Coeffs::high_shelf(self.sr, 10_000.0, treble));
+        for ch in &mut self.loudness {
+            ch[0].set(low);
+            ch[1].set(high);
+        }
+    }
+
     /// Traite un bloc stéréo entrelacé (L, R, L, R…) sur place.
     /// N'alloue rien : appelable depuis le thread audio.
     pub fn process_interleaved(&mut self, buf: &mut [f32], params: &Params, meters: &Meters) {
@@ -309,6 +342,7 @@ impl RadioChain {
         } else {
             1.0
         };
+        self.update_loudness(params);
         let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
         let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
@@ -358,7 +392,15 @@ impl RadioChain {
             let side = self.side_hp.process((l - r) * 0.5) * self.width;
             let (l, r) = (mid + side, mid - side);
 
-            // Clipper doux (à 2×) puis limiteur
+            // Loudness, puis clipper doux (à 2×) et limiteur
+            let (l, r) = if self.loudness_db > 0.0 {
+                let [ll, rr] = &mut self.loudness;
+                let l = ll[0].process(l);
+                let r = rr[0].process(r);
+                (ll[1].process(l), rr[1].process(r))
+            } else {
+                (l, r)
+            };
             let l = self.clippers[0].process(l * self.clip_gain, knee, ceiling);
             let r = self.clippers[1].process(r * self.clip_gain, knee, ceiling);
             let (l, r) = self.limiter.process(l, r);
@@ -395,6 +437,7 @@ impl RadioChain {
         meters.agc_gain_db.set(self.agc.gain_db());
         meters.out_lufs.set(self.out_meter.lufs());
         meters.match_gain_db.set(dynamics::lin_to_db(self.match_gain));
+        meters.loudness_bass_db.set(self.loudness_db);
         for (m, v) in meters.spectrum.iter().zip(spectrum) {
             m.set(m.get().max(v));
         }
@@ -560,6 +603,32 @@ mod tests {
         };
         let db = 20.0 * (run(6.0) / run(0.0)).log10();
         assert!((db - 6.0).abs() < 1.0, "{db} dB");
+    }
+
+    #[test]
+    fn loudness_boosts_bass_only_at_low_volume() {
+        assert_eq!(RadioChain::loudness_for(0.0), (0.0, 0.0));
+        assert_eq!(RadioChain::loudness_for(-6.0), (0.0, 0.0));
+        let (bass, treble) = RadioChain::loudness_for(-21.0);
+        assert!((bass - 4.5).abs() < 0.01 && (treble - 2.0).abs() < 0.01);
+        assert_eq!(RadioChain::loudness_for(-60.0), (9.0, 4.0));
+
+        let run = |volume_db: f32| {
+            let params = Params::default();
+            params.loudness.store(true, Ordering::Relaxed);
+            params.system_volume_db.set(volume_db);
+            params.agc.store(false, Ordering::Relaxed);
+            params.compression.set(0.0);
+            params.clip.set(0.0);
+            params.bass_boost.set(0.0);
+            let meters = Meters::default();
+            let mut chain = RadioChain::new(48_000);
+            let mut buf = sine(48_000.0, 60.0, 0.05, 48_000);
+            chain.process_interleaved(&mut buf, &params, &meters);
+            rms(&buf[48_000..])
+        };
+        let db = 20.0 * (run(-40.0) / run(0.0)).log10();
+        assert!(db > 6.0, "renfort à 60 Hz : {db} dB");
     }
 
     #[test]

@@ -194,6 +194,7 @@ impl Config {
                 "profile" => c.profiles.extend(OutputProfile::from_value(value)),
                 "agc_target_lufs" => s.agc_target_lufs = num().unwrap_or(s.agc_target_lufs).clamp(-24.0, -8.0),
                 "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
+                "loudness" => s.loudness = flag().unwrap_or(s.loudness),
                 "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
                 "user_eq" => {
                     let bands = bands_from_string(value);
@@ -240,8 +241,9 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "translucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "loudness = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
+            s.loudness,
             self.translucent,
             self.follow_default,
             self.per_output,

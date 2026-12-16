@@ -101,7 +101,7 @@ const PANEL_W: f32 = 460.0;
 /// Hauteur ajustée pour que la dernière carte finisse à 20 px du bas.
 const FULL_SIZE: Vec2 = Vec2::new(MAIN_W, 798.0);
 const MIN_H: f32 = 480.0;
-const MINI_SIZE: Vec2 = Vec2::new(600.0, 76.0);
+const MINI_SIZE: Vec2 = Vec2::new(680.0, 76.0);
 
 /// Disposition de la fenêtre.
 #[derive(Clone, Copy, PartialEq)]
@@ -293,6 +293,40 @@ fn alloc(ui: &mut egui::Ui, size: Vec2, id: Id, sense: Sense) -> (Rect, egui::Re
     (rect, response)
 }
 
+/// Retour visuel d'appui. Renvoie l'enfoncement (0 à 1, animé) et dessine une
+/// onde qui part du point de clic et s'efface.
+fn press_feedback(ui: &egui::Ui, response: &egui::Response, color: Color32) -> f32 {
+    let ctx = ui.ctx();
+    let ripple_id = response.id.with("ripple");
+    let now = ui.input(|i| i.time);
+    if ui.input(|i| i.pointer.any_pressed()) && response.contains_pointer() {
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            ctx.data_mut(|d| d.insert_temp(ripple_id, (now, pos)));
+        }
+    }
+    if let Some((start, pos)) = ctx.data(|d| d.get_temp::<(f64, Pos2)>(ripple_id)) {
+        let age = (now - start) as f32;
+        const LIFE: f32 = 0.6;
+        if age < LIFE {
+            let lin = age / LIFE;
+            let k = ease_out_cubic(lin);
+            let fade = (1.0 - lin).powi(2);
+            // Taille de l'onde selon la hauteur du bouton, bornée pour rester discrète.
+            let reach = (response.rect.height() * 1.4).clamp(24.0, 56.0);
+            let p = ui.painter();
+            p.circle_filled(pos, 3.0 + reach * k * 0.8, color.gamma_multiply(0.22 * fade));
+            p.circle_stroke(pos, 3.0 + reach * k, Stroke::new(2.0, color.gamma_multiply(0.8 * fade)));
+            ctx.request_repaint();
+        }
+    }
+    ctx.animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.07)
+}
+
+/// Rétrécit un rectangle autour de son centre (effet « bouton enfoncé »).
+fn pressed_rect(rect: Rect, press: f32, amount: f32) -> Rect {
+    Rect::from_center_size(rect.center(), rect.size() * (1.0 - amount * press))
+}
+
 /// Un clic, même si la souris a un peu bougé ou si le bouton a été tenu longtemps.
 fn activated(r: &egui::Response) -> bool {
     r.clicked() || (r.drag_stopped() && r.contains_pointer())
@@ -316,8 +350,14 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
         p.rect_filled(thumb, r, accent().gamma_multiply(visible));
     }
 
-    let font_size = (size.y * 0.38).clamp(11.0, 13.5);
     let hovered = response.hover_pos().map(|h| ((h.x - rect.left()) / seg_w).floor() as usize);
+    let press = press_feedback(ui, &response, accent());
+    if let (Some(i), true) = (hovered, press > 0.0) {
+        let seg = Rect::from_min_size(rect.min + Vec2::new(i as f32 * seg_w, 0.0), Vec2::new(seg_w, size.y)).shrink(3.0);
+        let r = CornerRadius::same(((size.y - 6.0) / 2.0) as u8);
+        p.rect_filled(pressed_rect(seg, press, 0.08), r, TEXT.gamma_multiply(0.14 * press));
+    }
+    let font_size = (size.y * 0.38).clamp(11.0, 13.5);
     for (i, label) in labels.iter().enumerate() {
         // Le texte passe en sombre quand le curseur est dessous.
         let under = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * visible;
@@ -347,15 +387,17 @@ fn pill_button_id(ui: &mut egui::Ui, id: Id, label: &str, width: f32, highlight:
         response.flags.insert(egui::response::Flags::CLICKED);
     }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.15);
-    let press = if response.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-    let p = ui.painter_at(rect);
+    let press = press_feedback(ui, &response, if highlight { TEXT } else { accent() });
+    let p = ui.painter_at(rect.expand(2.0));
     let (fill, ink) = if highlight {
-        (mix(accent(), TEXT, hover * 0.3), ON_ACCENT)
+        (mix(mix(accent(), TEXT, hover * 0.3), accent_deep(), press * 0.35), ON_ACCENT)
     } else {
-        (mix(SURFACE, TRACK, hover), TEXT)
+        (mix(mix(SURFACE, TRACK, hover), CARD_BORDER_HOVER, press), TEXT)
     };
-    p.rect_filled(rect.shrink(press), CornerRadius::same(16), fill);
-    text(&p, rect.center(), Align2::CENTER_CENTER, label, 13.0, ink);
+    let body = pressed_rect(rect, press, 0.05);
+    p.rect_filled(body, CornerRadius::same(16), fill);
+    let font = 13.0 * (1.0 - 0.04 * press);
+    p.text(body.center(), Align2::CENTER_CENTER, label, FontId::proportional(font), ink);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -371,10 +413,14 @@ fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
         *on = !*on;
     }
     let t = ease_out_cubic(ui.ctx().animate_bool_with_time(response.id, *on, 0.18));
+    let press = press_feedback(ui, &response, accent());
     let p = ui.painter_at(rect.expand(2.0));
-    p.rect_filled(rect, CornerRadius::same(11), mix(TRACK, accent(), t));
+    p.rect_filled(rect, CornerRadius::same(11), mix(mix(TRACK, accent(), t), TEXT, 0.12 * press));
+    // Pastille : elle s'allonge pendant l'appui, comme sous le doigt.
     let x = lerp(rect.left() + 11.0, rect.right() - 11.0, t);
-    p.circle_filled(Pos2::new(x, rect.center().y), 8.0, mix(MUTED, ON_ACCENT, t));
+    let stretch = 5.0 * press;
+    let knob = Rect::from_center_size(Pos2::new(x + stretch * (0.5 - t), rect.center().y), Vec2::new(16.0 + stretch, 16.0));
+    p.rect_filled(knob, CornerRadius::same(8), mix(MUTED, ON_ACCENT, t));
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -390,12 +436,13 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     let ctx = ui.ctx().clone();
     let t = ease_out_cubic(ctx.animate_bool_with_time(response.id, on, 0.3));
     let hover = ctx.animate_bool_with_time(response.id.with("h"), response.hovered(), 0.15);
+    let press = press_feedback(ui, &response, accent());
     let p = ui.painter_at(rect.expand(18.0));
     let c = rect.center();
     if t > 0.0 {
         glow(&p, c, 34.0 + 10.0 * level, accent(), t * (0.6 + 1.4 * level));
     }
-    p.circle_filled(c, 19.0 + hover, mix(SURFACE, accent(), t));
+    p.circle_filled(c, (19.0 + hover) * (1.0 - 0.1 * press), mix(SURFACE, accent(), t));
     let ink = mix(MUTED, ON_ACCENT, t);
     // Pictogramme « power » : arc ouvert en haut + trait vertical.
     arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, ink, ink);
@@ -429,9 +476,11 @@ fn window_button_id(ui: &mut egui::Ui, id: Id, kind: WinButton) -> egui::Respons
         response.flags.insert(egui::response::Flags::CLICKED);
     }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
-    let p = ui.painter_at(rect);
     let close = kind == WinButton::Close;
-    p.rect_filled(rect, CornerRadius::same(8), (if close { HOT } else { TRACK }).gamma_multiply(hover));
+    let press = press_feedback(ui, &response, if close { HOT } else { accent() });
+    let p = ui.painter_at(rect.expand(1.0));
+    let bg = mix(if close { HOT } else { TRACK }, if close { Color32::WHITE } else { CARD_BORDER_HOVER }, 0.25 * press);
+    p.rect_filled(pressed_rect(rect, press, 0.1), CornerRadius::same(8), bg.gamma_multiply(hover.max(press)));
     let ink = mix(MUTED, if close { Color32::WHITE } else { TEXT }, hover);
     let c = rect.center();
     let stroke = Stroke::new(1.6, ink);
@@ -491,14 +540,15 @@ fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) 
         response.flags.insert(egui::response::Flags::CLICKED);
     }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let press = press_feedback(ui, &response, accent());
     let p = ui.painter_at(rect.expand(2.0));
     let c = rect.center();
     let main = cmd == MediaCommand::PlayPause;
-    let s = size / 30.0;
+    let s = size / 30.0 * (1.0 - 0.12 * press);
     if main {
-        p.circle_filled(c, size / 2.0 + hover, mix(TEXT, accent(), hover));
+        p.circle_filled(c, (size / 2.0 + hover) * (1.0 - 0.1 * press), mix(TEXT, accent(), hover.max(press)));
     } else {
-        p.circle_filled(c, size / 2.0, TRACK.gamma_multiply(hover));
+        p.circle_filled(c, size / 2.0 * (1.0 - 0.1 * press), TRACK.gamma_multiply(hover.max(press)));
     }
     let ink = if main { ON_ACCENT } else { mix(MUTED, TEXT, hover) };
     let tri = |pts: Vec<Pos2>| Shape::convex_polygon(pts, ink, Stroke::NONE);
@@ -1281,7 +1331,7 @@ impl<'a> RadioApp<'a> {
         let rect = card(ui, 296.0, Some("Traitement"));
 
         // Presets, en haut à droite de la carte.
-        let preset_w = 270.0;
+        let preset_w = 330.0;
         let mut corner = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(Pos2::new(rect.right() - PAD - preset_w, rect.top() + 9.0), Vec2::new(preset_w, 30.0)))
@@ -1366,7 +1416,8 @@ impl<'a> RadioApp<'a> {
             ui.add_space(8.0);
             for (i, (name, color)) in ACCENTS.iter().enumerate() {
                 let (rect, response) = alloc(ui, Vec2::splat(26.0), Id::NULL.with(("accent", i)), Sense::click());
-                let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+                let press = press_feedback(ui, &response, *color);
+                let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12) - 0.6 * press;
                 let selected = ui.ctx().animate_bool_with_time(response.id.with("sel"), self.core.accent == i, 0.2);
                 let p = ui.painter_at(rect.expand(3.0));
                 p.circle_filled(rect.center(), 9.0 + 2.0 * hover, *color);
@@ -1481,19 +1532,48 @@ impl<'a> RadioApp<'a> {
         let art_rect = Rect::from_min_size(inner.min, Vec2::splat(inner.height()));
         self.draw_art(ui, art_rect);
 
-        // Titre / artiste.
-        let p = ui.painter();
+        // Titre / artiste, et fine barre de progression dessous.
         let tx = art_rect.right() + 12.0;
-        let tw = 170.0;
-        let (title, artist) = match self.now_playing() {
-            Some((t, a, _)) => (t, a),
+        let tw = 160.0;
+        let now = self.now_playing();
+        let (title, artist) = match &now {
+            Some((t, a, _)) => (t.clone(), a.clone()),
             None => ("radio fx".to_string(), if self.core.running() { "En direct".to_string() } else { "Arrêté".to_string() }),
         };
-        text_ellipsis(p, Pos2::new(tx, inner.top() + 8.0), &title, 13.5, TEXT, tw);
-        text_ellipsis(p, Pos2::new(tx, inner.top() + 29.0), &artist, 11.5, MUTED, tw);
+        let p = ui.painter();
+        text_ellipsis(p, Pos2::new(tx, inner.top() + 4.0), &title, 13.5, TEXT, tw);
+        text_ellipsis(p, Pos2::new(tx, inner.top() + 24.0), &artist, 11.5, MUTED, tw);
+        if now.is_some() {
+            let (position, duration) = self.timeline();
+            if let Some(duration) = duration {
+                let bar = Rect::from_min_size(Pos2::new(tx, inner.bottom() - 10.0), Vec2::new(tw, 10.0));
+                if let Some(target) = progress_bar(ui, bar, position, duration, &mut self.seek_preview) {
+                    self.core.media.send(MediaCommand::Seek(target));
+                    self.pending_seek = Some((target, self.time));
+                }
+            }
+        }
+
+        // Précédent / lecture / suivant.
+        let controls = Rect::from_min_size(Pos2::new(tx + tw + 12.0, inner.top()), Vec2::new(92.0, inner.height()));
+        let mut ctl = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(Id::NULL.with("mini_controls"))
+                .max_rect(controls)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        ctl.spacing_mut().item_spacing.x = 4.0;
+        let playing = now.as_ref().is_some_and(|n| n.2);
+        for cmd in [MediaCommand::Previous, MediaCommand::PlayPause, MediaCommand::Next] {
+            let size = if cmd == MediaCommand::PlayPause { 32.0 } else { 26.0 };
+            if media_button(&mut ctl, cmd, playing, size).clicked() {
+                self.core.media.send(cmd);
+            }
+        }
 
         // Mini spectre.
-        let spec = Rect::from_min_size(Pos2::new(tx + tw + 12.0, inner.top() + 6.0), Vec2::new(104.0, inner.height() - 12.0));
+        let p = ui.painter();
+        let spec = Rect::from_min_size(Pos2::new(controls.right() + 12.0, inner.top() + 6.0), Vec2::new(96.0, inner.height() - 12.0));
         glow(p, spec.center(), spec.width() * 0.6, self.halo, radio * self.bass_energy * 1.2);
         spectrum_bars(p, spec, &self.spectrum, &self.peak_hold, radio, false);
 

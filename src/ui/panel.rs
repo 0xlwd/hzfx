@@ -559,6 +559,26 @@ impl RadioApp<'_> {
         note(ui, "−16 LUFS : niveau courant du streaming. Plus haut = plus fort et plus compressé.");
 
         ui.add_space(6.0);
+        section_title(ui, "Loudness");
+        ui.horizontal(|ui| {
+            let mut s = self.core.settings;
+            if toggle(ui, "loudness", &mut s.loudness) {
+                self.core.set_settings(s);
+            }
+            ui.label(egui::RichText::new("Loudness automatique").color(TEXT));
+        });
+        if cfg!(windows) {
+            note(ui, "À bas volume, l'oreille perd les graves et les aigus : Radio FX les remonte selon le volume de Windows.");
+            if self.core.settings.loudness {
+                let volume = self.core.params.system_volume_db.get();
+                let (bass, treble) = crate::dsp::RadioChain::loudness_for(volume);
+                note(ui, &format!("Volume Windows {volume:.0} dB → graves {bass:+.1} dB, aigus {treble:+.1} dB"));
+            }
+        } else {
+            note(ui, "Disponible sur Windows (le volume du système n'est pas lisible ici).");
+        }
+
+        ui.add_space(6.0);
         section_title(ui, "Apparence");
         self.draw_accent_picker(ui);
         if cfg!(windows) {

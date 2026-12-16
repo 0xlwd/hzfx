@@ -103,6 +103,7 @@ impl Core {
         if let Some(p) = &core.platform {
             p.set_radio_checked(settings.radio_on);
         }
+        platform::spawn_volume_watcher(core.params.clone());
         core.params.user_eq.set(core.user_eq.clone());
         core.params.headphone.set(core.headphone.clone());
         core.refresh_devices();
