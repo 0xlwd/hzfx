@@ -193,6 +193,26 @@ impl RadioApp<'_> {
     }
 
     fn tab_lyrics(&mut self, ui: &mut egui::Ui) {
+        if self.demo {
+            // Paroles inventées, juste pour voir le rendu sans audio.
+            let lines: Vec<(f32, String)> = [
+                "Première ligne de démonstration",
+                "Le texte défile avec le morceau",
+                "La ligne en cours prend la couleur d'accent",
+                "",
+                "Les lignes passées s'effacent doucement",
+                "Celles à venir restent lisibles",
+                "Et la liste glisse vers le haut",
+                "Dernière ligne de la démo",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (i as f32 * 2.0, l.to_string()))
+            .collect();
+            let t = self.time % 16.0;
+            self.synced_lyrics(ui, &lines, t);
+            return;
+        }
         let track = self.core.media.with(|np| np.map(|n| (n.version, n.position_now())));
         let Some((version, position)) = track else {
             note(ui, "Aucune lecture en cours.");
@@ -232,7 +252,8 @@ impl RadioApp<'_> {
             .map(|(i, (_, l))| {
                 let on = Some(i) == current;
                 let text = if l.is_empty() { "…".to_string() } else { l.clone() };
-                p.layout(text, FontId::proportional(if on { 19.0 } else { 15.5 }), TEXT, width)
+                // Couleur « à remplir » : chaque ligne reçoit la sienne au dessin.
+                p.layout(text, FontId::proportional(if on { 19.0 } else { 15.5 }), Color32::PLACEHOLDER, width)
             })
             .collect();
         let gap = 12.0;
@@ -251,9 +272,23 @@ impl RadioApp<'_> {
                 continue;
             }
             let distance = ((y + g.size().y / 2.0 - rect.center().y).abs() / (rect.height() / 2.0)).min(1.0);
-            let on = Some(i) == current;
-            let color = if on { TEXT } else { MUTED.gamma_multiply(1.0 - 0.75 * distance) };
-            p.galley(Pos2::new(rect.left() + 8.0, y), g, color);
+            let fade = 1.0 - 0.75 * distance;
+            let color = match current {
+                Some(c) if c == i => accent(),
+                Some(c) if i < c => MUTED.gamma_multiply(0.7 * fade),
+                _ => TEXT.gamma_multiply(0.75 * fade),
+            };
+            if Some(i) == current {
+                let center = Pos2::new(rect.left() + 8.0 + g.size().x / 2.0, y + g.size().y / 2.0);
+                glow(&p, center, g.size().x.max(80.0) * 0.6, accent(), 0.5);
+                // Barre d'accent à gauche de la ligne en cours.
+                p.rect_filled(
+                    Rect::from_min_size(Pos2::new(rect.left(), y + 2.0), Vec2::new(3.0, g.size().y - 4.0)),
+                    CornerRadius::same(2),
+                    accent(),
+                );
+            }
+            p.galley(Pos2::new(rect.left() + 10.0, y), g, color);
         }
     }
 
@@ -303,6 +338,16 @@ impl RadioApp<'_> {
         ui.add_space(6.0);
         section_title(ui, "Apparence");
         self.draw_accent_picker(ui);
+        if cfg!(windows) {
+            ui.horizontal(|ui| {
+                let mut on = self.core.translucent;
+                if toggle(ui, &mut on) {
+                    self.core.set_translucent(on);
+                }
+                ui.label(egui::RichText::new("Fond transparent flou").color(TEXT));
+            });
+            note(ui, "Effet calculé par Windows lui-même : il ne consomme presque rien.");
+        }
 
         if platform::SUPPORTS_TRAY {
             ui.add_space(6.0);

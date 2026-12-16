@@ -202,6 +202,33 @@ mod windows_impl {
         }
     }
 
+    /// Coins arrondis de Windows 11 et fond flou « acrylique » (calculé par le
+    /// compositeur de Windows : rien de plus à charge pour l'app). Renvoie true si
+    /// le flou est actif.
+    pub fn set_backdrop(window: &impl raw_window_handle::HasWindowHandle, blur: bool) -> bool {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+        if let Ok(handle) = window.window_handle() {
+            if let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw() {
+                let preference = DWMWCP_ROUND;
+                // SAFETY : HWND valide fourni par la fenêtre ; on passe un entier de 4 octets.
+                unsafe {
+                    DwmSetWindowAttribute(
+                        w.hwnd.get() as _,
+                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                        &preference as *const _ as *const core::ffi::c_void,
+                        std::mem::size_of_val(&preference) as u32,
+                    );
+                }
+            }
+        }
+        if blur {
+            window_vibrancy::apply_acrylic(window, Some((11, 12, 14, 125))).is_ok()
+        } else {
+            let _ = window_vibrancy::clear_acrylic(window);
+            false
+        }
+    }
+
     fn run_key(write: bool) -> std::io::Result<RegKey> {
         let flags = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, flags)
@@ -254,6 +281,10 @@ mod fallback {
     }
 
     pub fn trim_memory() {}
+
+    pub fn set_backdrop<W>(_window: &W, _blur: bool) -> bool {
+        false
+    }
 
     pub fn autostart_enabled() -> bool {
         false

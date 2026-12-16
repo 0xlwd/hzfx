@@ -19,6 +19,8 @@ pub struct Config {
     /// Fichier d'où vient la correction casque (pour l'afficher).
     pub headphone_source: Option<String>,
     pub custom_presets: Vec<CustomPreset>,
+    /// Fond transparent flou (Windows).
+    pub translucent: bool,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             headphone: FilterSet::default(),
             headphone_source: None,
             custom_presets: Vec::new(),
+            translucent: true,
         }
     }
 }
@@ -129,6 +132,7 @@ impl Config {
                 "input" if !value.is_empty() => c.input = Some(value.to_string()),
                 "output" if !value.is_empty() => c.output = Some(value.to_string()),
                 "accent" => c.accent = value.parse().unwrap_or(0),
+                "translucent" => c.translucent = flag().unwrap_or(true),
                 "agc_target_lufs" => s.agc_target_lufs = num().unwrap_or(s.agc_target_lufs).clamp(-24.0, -8.0),
                 "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
                 "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
@@ -177,8 +181,9 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "agc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "translucent = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
+            self.translucent,
             s.agc_target_lufs,
             s.match_loudness,
             self.user_eq.enabled,

@@ -56,7 +56,7 @@ fn has_gain(k: FilterKind) -> bool {
 /// Fond, grille, spectre en direct et courbes de réponse.
 pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]>, curves: &[(&FilterSet, Color32)]) {
     let rect = axes.rect;
-    p.rect_filled(rect.expand(6.0), CornerRadius::same(10), BG);
+    p.rect_filled(rect.expand(6.0), CornerRadius::same(10), inset_fill());
     let clip = p.with_clip_rect(rect.expand(1.0));
 
     // Grille : décades et lignes de gain.

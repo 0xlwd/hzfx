@@ -68,11 +68,38 @@ fn accent_deep() -> Color32 {
     Color32::from_rgb(d(c.r()), d(c.g()), d(c.b()))
 }
 
+/// Fond flou de Windows actif : les grands aplats deviennent translucides.
+static TRANSLUCENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn translucent(c: Color32, alpha: f32) -> Color32 {
+    if TRANSLUCENT.load(Ordering::Relaxed) {
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0) as u8)
+    } else {
+        c
+    }
+}
+
+/// Fond de la fenêtre.
+fn window_fill() -> Color32 {
+    translucent(BG, 0.55)
+}
+
+/// Fond des cartes.
+fn card_fill() -> Color32 {
+    translucent(CARD, 0.72)
+}
+
+/// Fond des zones creusées (spectre, graphes).
+fn inset_fill() -> Color32 {
+    translucent(BG, 0.7)
+}
+
 const RADIUS: u8 = 14;
 const PAD: f32 = 16.0;
 const MAIN_W: f32 = 720.0;
 const PANEL_W: f32 = 460.0;
-const FULL_SIZE: Vec2 = Vec2::new(MAIN_W, 820.0);
+/// Hauteur ajustée pour que la dernière carte finisse à 20 px du bas.
+const FULL_SIZE: Vec2 = Vec2::new(MAIN_W, 798.0);
 const MIN_H: f32 = 480.0;
 const MINI_SIZE: Vec2 = Vec2::new(600.0, 76.0);
 
@@ -174,7 +201,7 @@ fn card(ui: &mut egui::Ui, height: f32, title: Option<&str>) -> Rect {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let hover = ui.ctx().animate_bool_with_time(response.id.with("hover"), response.contains_pointer(), 0.2);
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(RADIUS), CARD);
+    p.rect_filled(rect, CornerRadius::same(RADIUS), card_fill());
     p.rect_stroke(
         rect,
         CornerRadius::same(RADIUS),
@@ -582,6 +609,10 @@ pub struct RadioApp<'a> {
     halo: Color32,
     /// Disposition effectivement appliquée à la fenêtre.
     applied_mode: Option<WindowMode>,
+    /// Réglage du fond flou effectivement appliqué.
+    applied_blur: Option<bool>,
+    /// Bas de la dernière carte de la colonne principale (pour aligner le panneau).
+    main_bottom: f32,
     /// Ouverture animée du panneau latéral (0 à 1).
     panel_t: f32,
     new_preset_name: String,
@@ -633,6 +664,8 @@ impl<'a> RadioApp<'a> {
             art,
             halo: accent(),
             applied_mode: None,
+            applied_blur: None,
+            main_bottom: 0.0,
             panel_t: 0.0,
             new_preset_name: String::new(),
             lyrics_scroll: 0.0,
@@ -1024,7 +1057,7 @@ impl<'a> RadioApp<'a> {
 
         // Analyseur de spectre, avec halo teinté par la pochette.
         let spec = Rect::from_min_max(Pos2::new(inner.left() + left_w + 18.0, inner.top()), inner.right_bottom());
-        p.rect_filled(spec, CornerRadius::same(10), BG);
+        p.rect_filled(spec, CornerRadius::same(10), inset_fill());
         let spec_p = p.with_clip_rect(spec.shrink(1.0));
         glow(&spec_p, Pos2::new(spec.center().x, spec.bottom() - 40.0), spec.width() * 0.6, self.halo, radio * (0.25 + self.bass_energy * 1.6));
         let area = Rect::from_min_max(spec.min + Vec2::new(12.0, 14.0), Pos2::new(spec.right() - 12.0, spec.bottom() - 46.0));
@@ -1096,6 +1129,7 @@ impl<'a> RadioApp<'a> {
 
     fn draw_dynamics(&mut self, ui: &mut egui::Ui) {
         let rect = card(ui, 144.0, Some("Réduction de gain"));
+        self.main_bottom = rect.bottom();
 
         // AGC : interrupteur + gain actuel, en haut à droite.
         let mut corner = ui.new_child(
@@ -1124,7 +1158,8 @@ impl<'a> RadioApp<'a> {
             text(p, Pos2::new(x, y), Align2::LEFT_CENTER, label, 12.5, TEXT);
             let bar = Rect::from_min_size(Pos2::new(x + 92.0, y - 3.0), Vec2::new(col_w - 92.0 - 62.0, 6.0));
             hbar(p, bar, self.gr_db[i] / 12.0, color);
-            mono(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &format!("−{:.1} dB", self.gr_db[i]), 11.0, MUTED);
+            let value = if self.gr_db[i] < 0.05 { "0.0 dB".to_string() } else { format!("−{:.1} dB", self.gr_db[i]) };
+            mono(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &value, 11.0, MUTED);
         }
     }
 
@@ -1163,7 +1198,7 @@ impl<'a> RadioApp<'a> {
         // Colonne principale.
         let main_rect = Rect::from_min_max(Pos2::new(full.left(), body_top), Pos2::new(full.left() + MAIN_W, full.bottom()));
         let mut main = ui.new_child(egui::UiBuilder::new().max_rect(main_rect).layout(egui::Layout::top_down(egui::Align::Min)));
-        egui::ScrollArea::vertical().id_salt("main_scroll").auto_shrink(false).show(&mut main, |ui| {
+        let scrolled = egui::ScrollArea::vertical().id_salt("main_scroll").auto_shrink(false).show(&mut main, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 8, bottom: 20 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 let sections: [fn(&mut Self, &mut egui::Ui, f32); 3] = [
@@ -1186,12 +1221,16 @@ impl<'a> RadioApp<'a> {
         if self.core.panel_open && full.width() > MAIN_W + 100.0 {
             let t = ease_out_cubic(self.panel_t);
             let offset = (1.0 - t) * 40.0;
+            // Le bas du panneau s'aligne sur la dernière carte de gauche (sans tenir
+            // compte du défilement de la colonne).
+            let natural_bottom = self.main_bottom + scrolled.state.clamped_offset().y;
+            let bottom = if natural_bottom > body_top + 200.0 { natural_bottom.min(full.bottom() - 20.0) } else { full.bottom() - 20.0 };
             let panel_rect = Rect::from_min_max(
                 Pos2::new(full.left() + MAIN_W + offset, body_top + 8.0),
-                Pos2::new(full.right() - 20.0 + offset, full.bottom() - 20.0),
+                Pos2::new(full.right() - 20.0 + offset, bottom),
             );
             let p = ui.painter();
-            p.rect_filled(panel_rect, CornerRadius::same(RADIUS), CARD.gamma_multiply(t));
+            p.rect_filled(panel_rect, CornerRadius::same(RADIUS), card_fill().gamma_multiply(t));
             p.rect_stroke(panel_rect, CornerRadius::same(RADIUS), Stroke::new(1.0, CARD_BORDER.gamma_multiply(t)), StrokeKind::Inside);
             let mut panel = ui.new_child(
                 egui::UiBuilder::new()
@@ -1285,8 +1324,13 @@ impl eframe::App for RadioApp<'_> {
         [0.0; 4]
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.applied_blur != Some(self.core.translucent) {
+            let active = platform::set_backdrop(frame, self.core.translucent);
+            TRANSLUCENT.store(active, Ordering::Relaxed);
+            self.applied_blur = Some(self.core.translucent);
+        }
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         self.time += dt;
         self.handle_platform_events(&ctx);
@@ -1310,7 +1354,7 @@ impl eframe::App for RadioApp<'_> {
 
         let full = ui.max_rect();
         let window_radius = CornerRadius::same(if self.core.visualizer { 0 } else { 12 });
-        ui.painter().rect_filled(full, window_radius, BG);
+        ui.painter().rect_filled(full, window_radius, window_fill());
         ui.painter().rect_stroke(full, window_radius, Stroke::new(1.0, CARD_BORDER), StrokeKind::Inside);
 
         // Fichier de config APO glissé sur la fenêtre : import comme correction casque.

@@ -35,6 +35,8 @@ pub struct Core {
     /// Remarques du dernier import APO (lignes non reprises…).
     pub import_notes: Vec<String>,
     pub custom_presets: Vec<CustomPreset>,
+    /// Fond transparent flou demandé (Windows).
+    pub translucent: bool,
     /// Demande de fermeture complète (et pas seulement de la fenêtre).
     pub quit: bool,
     /// Morceau en cours, lu en tâche de fond.
@@ -74,6 +76,7 @@ impl Core {
             headphone_source: saved.headphone_source.clone(),
             import_notes: Vec::new(),
             custom_presets: saved.custom_presets.clone(),
+            translucent: saved.translucent,
             quit: false,
             media: Media::start(),
             updater: Updater::start(),
@@ -180,6 +183,13 @@ impl Core {
         self.mark_dirty();
     }
 
+    pub fn set_translucent(&mut self, on: bool) {
+        if self.translucent != on {
+            self.translucent = on;
+            self.mark_dirty();
+        }
+    }
+
     pub fn set_accent(&mut self, index: usize) {
         if self.accent != index {
             self.accent = index;
@@ -260,6 +270,7 @@ impl Core {
             headphone: self.headphone.clone(),
             headphone_source: self.headphone_source.clone(),
             custom_presets: self.custom_presets.clone(),
+            translucent: self.translucent,
         }
     }
 

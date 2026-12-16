@@ -73,7 +73,7 @@ impl RadioApp<'_> {
             }
         });
         if let Some(line) = line.filter(|l| !l.is_empty()) {
-            let galley = p.layout(line, FontId::proportional(24.0), self.halo, full.width() * 0.7);
+            let galley = p.layout(line, FontId::proportional(24.0), Color32::PLACEHOLDER, full.width() * 0.7);
             let x = center.x - galley.size().x / 2.0;
             p.galley(Pos2::new(x, y), galley, mix(TEXT, self.halo, 0.4));
         }
