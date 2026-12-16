@@ -23,8 +23,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Radio FX lit le son de BlackHole pour lui appliquer le traitement radio.</string>
+    <string>Radio FX reads the BlackHole audio to apply the radio processing.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Radio FX lit le morceau en cours dans Spotify et pilote la lecture.</string>
+    <string>Radio FX reads the current song in Spotify and controls playback.</string>
 </dict>
 </plist>

@@ -7,7 +7,7 @@ use crate::lyrics::{LyricLine, Lyrics};
 use crate::media::LyricsState;
 use crate::params::FilterSet;
 
-pub(super) const TABS: [&str; 6] = ["Égaliseur", "Casque", "Presets", "Paroles", "Test", "Réglages"];
+pub(super) const TABS: [&str; 6] = ["EQ", "Phones", "Presets", "Lyrics", "Test", "Settings"];
 
 /// Nombre de manches d'un test à l'aveugle.
 const BLIND_ROUNDS: usize = 5;
@@ -95,9 +95,9 @@ impl RadioApp<'_> {
         let mut changed = false;
         ui.horizontal(|ui| {
             changed |= toggle(ui, "user_eq", &mut eq.enabled);
-            ui.label(egui::RichText::new("Égaliseur perso").color(TEXT));
+            ui.label(egui::RichText::new("Custom EQ").color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if pill_button(ui, "Remettre à plat", 130.0, false).clicked() {
+                if pill_button(ui, "Reset to flat", 130.0, false).clicked() {
                     eq.bands.iter_mut().for_each(|b| b.gain_db = 0.0);
                     changed = true;
                 }
@@ -105,7 +105,7 @@ impl RadioApp<'_> {
         });
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 230.0), Sense::hover());
         changed |= eq_graph::eq_editor(ui, rect.shrink2(Vec2::new(6.0, 8.0)), &mut eq, &self.spectrum, Id::NULL.with("eq_nodes"));
-        note(ui, "Glisse les points ; molette sur un point pour sa largeur ; double-clic pour le remettre à 0.");
+        note(ui, "Drag the points. Scroll on a point to change its width, double-click to reset it.");
         changed |= eq_graph::band_rows(ui, &mut eq);
         if changed {
             self.core.set_user_eq(eq);
@@ -115,17 +115,17 @@ impl RadioApp<'_> {
     fn tab_headphone(&mut self, ui: &mut egui::Ui) {
         let default_apo = crate::apo::default_config_path();
         if self.core.headphone.bands.is_empty() {
-            section_title(ui, "Correction casque");
+            section_title(ui, "Headphone correction");
             ui.label(egui::RichText::new(
                 "Importe la correction de ton casque depuis Equalizer APO. Elle s'applique à la toute fin, \
                  sur l'original comme sur la version radio.",
             ).color(TEXT));
             if let Some(path) = &default_apo {
-                if pill_button(ui, "Importer depuis Equalizer APO", 230.0, true).clicked() {
+                if pill_button(ui, "Import from Equalizer APO", 230.0, true).clicked() {
                     self.core.import_apo(path);
                 }
             }
-            note(ui, "Tu peux aussi glisser un fichier de config APO (.txt) sur la fenêtre.");
+            note(ui, "You can also drop an APO config file (.txt) on the window.");
         } else {
             let mut set = self.core.headphone.clone();
             ui.horizontal(|ui| {
@@ -133,7 +133,7 @@ impl RadioApp<'_> {
                     let source = self.core.headphone_source.clone();
                     self.core.set_headphone(set.clone(), source);
                 }
-                ui.label(egui::RichText::new("Correction casque").color(TEXT));
+                ui.label(egui::RichText::new("Headphone correction").color(TEXT));
             });
             // Échelle adaptée à l'amplitude de la correction.
             let peak = (0..=60)
@@ -144,29 +144,29 @@ impl RadioApp<'_> {
             let axes = Axes { rect: rect.shrink2(Vec2::new(6.0, 8.0)), range_db: range };
             let color = if set.enabled { Color32::from_rgb(0x8f, 0xc8, 0xff) } else { MUTED };
             eq_graph::draw_graph(ui.painter(), &axes, None, &[(&set, color)]);
-            note(ui, &format!("{} filtres · préampli {:+.1} dB", set.bands.len(), set.preamp_db));
+            note(ui, &format!("{} filters · preamp {:+.1} dB", set.bands.len(), set.preamp_db));
             if let Some(src) = &self.core.headphone_source {
-                note(ui, &format!("Source : {src}"));
+                note(ui, &format!("Source: {src}"));
             }
             ui.label(
-                egui::RichText::new("Pense à désactiver Equalizer APO sur ce casque : sinon la correction s'applique deux fois.")
+                egui::RichText::new("Turn off Equalizer APO for these headphones, or the correction is applied twice.")
                     .color(WARM)
                     .size(12.0),
             );
             ui.horizontal(|ui| {
                 if let Some(path) = &default_apo {
-                    if pill_button(ui, "Réimporter", 110.0, false).clicked() {
+                    if pill_button(ui, "Re-import", 110.0, false).clicked() {
                         self.core.import_apo(path);
                     }
                 }
-                if pill_button(ui, "Retirer", 90.0, false).clicked() {
+                if pill_button(ui, "Remove", 90.0, false).clicked() {
                     self.core.set_headphone(FilterSet::default(), None);
                     self.core.import_notes.clear();
                 }
             });
         }
         if !self.core.import_notes.is_empty() {
-            egui::CollapsingHeader::new(egui::RichText::new(format!("{} remarque(s) sur l'import", self.core.import_notes.len())).color(MUTED))
+            egui::CollapsingHeader::new(egui::RichText::new(format!("{} import note(s)", self.core.import_notes.len())).color(MUTED))
                 .id_salt("import_notes")
                 .show(ui, |ui| {
                     for n in &self.core.import_notes {
@@ -188,16 +188,16 @@ impl RadioApp<'_> {
                 ui.painter().circle_filled(r.center(), 5.0, dot);
                 ui.label(egui::RichText::new(name).color(if active { TEXT } else { MUTED }).size(14.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    delete = window_button_id(ui, key.with("del"), WinButton::Close).on_hover_text("Supprimer").clicked();
-                    apply = pill_button_id(ui, key.with("apply"), "Appliquer", 96.0, false).clicked();
+                    delete = window_button_id(ui, key.with("del"), WinButton::Close).on_hover_text("Delete").clicked();
+                    apply = pill_button_id(ui, key.with("apply"), "Apply", 96.0, false).clicked();
                 });
             });
             (apply, delete)
         };
 
-        section_title(ui, "Mes presets");
+        section_title(ui, "My presets");
         if self.core.custom_presets.is_empty() {
-            note(ui, "Aucun pour l'instant : règle les potards puis enregistre-les ici.");
+            note(ui, "None yet. Set the knobs, then save them here.");
         }
         let mut to_apply = None;
         let mut to_delete = None;
@@ -219,31 +219,31 @@ impl RadioApp<'_> {
         }
 
         ui.add_space(6.0);
-        section_title(ui, "Enregistrer les réglages actuels");
+        section_title(ui, "Save the current settings");
         ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut self.new_preset_name).hint_text("Nom du preset").desired_width(220.0);
+            let edit = egui::TextEdit::singleline(&mut self.new_preset_name).hint_text("Preset name").desired_width(220.0);
             let response = ui.add(edit);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (pill_button(ui, "Enregistrer", 110.0, true).clicked() || enter) && !self.new_preset_name.trim().is_empty() {
+            if (pill_button(ui, "Save", 110.0, true).clicked() || enter) && !self.new_preset_name.trim().is_empty() {
                 let name = std::mem::take(&mut self.new_preset_name);
                 self.core.save_custom_preset(&name);
             }
         });
-        note(ui, "Un preset garde les potards de couleur et de dynamique (pas le volume).");
+        note(ui, "A preset keeps the tone and dynamics knobs, not the volume.");
     }
 
     fn tab_lyrics(&mut self, ui: &mut egui::Ui) {
         if self.demo {
             // Paroles inventées, juste pour voir le rendu sans audio.
             let lines: Vec<LyricLine> = [
-                "Première ligne de démonstration",
-                "Le texte défile avec le morceau",
-                "La ligne en cours prend la couleur d'accent",
+                "First demo line",
+                "The text scrolls with the song",
+                "The current line takes the accent color",
                 "",
-                "Les lignes passées s'effacent doucement",
-                "Celles à venir restent lisibles",
-                "Et la liste glisse vers le haut",
-                "Dernière ligne de la démo",
+                "Past lines slowly fade out",
+                "Upcoming ones stay readable",
+                "And the list slides up",
+                "Last line of the demo",
             ]
             .iter()
             .enumerate()
@@ -255,19 +255,19 @@ impl RadioApp<'_> {
         }
         let track = self.core.media.with(|np| np.map(|n| (n.version, n.position_now())));
         let Some((version, position)) = track else {
-            note(ui, "Aucune lecture en cours.");
+            note(ui, "Nothing is playing.");
             return;
         };
         match self.core.media.lyrics_for(version) {
             LyricsState::Loading => {
                 let dots = ".".repeat(1 + (self.time * 3.0) as usize % 3);
-                note(ui, &format!("Recherche des paroles{dots}"));
+                note(ui, &format!("Looking for lyrics{dots}"));
             }
-            LyricsState::NotFound => note(ui, "Pas de paroles trouvées pour ce morceau."),
+            LyricsState::NotFound => note(ui, "No lyrics found for this song."),
             LyricsState::Found(lyrics) => match &*lyrics {
                 Lyrics::Synced(lines) => self.synced_lyrics(ui, lines, position),
                 Lyrics::Plain(lines) => {
-                    note(ui, "Paroles non synchronisées.");
+                    note(ui, "These lyrics aren't synced.");
                     for l in lines {
                         ui.label(egui::RichText::new(l).color(TEXT).size(14.0));
                     }
@@ -275,7 +275,7 @@ impl RadioApp<'_> {
             },
         }
         ui.add_space(8.0);
-        note(ui, "Paroles : LRCLIB (lrclib.net)");
+        note(ui, "Lyrics: LRCLIB (lrclib.net)");
     }
 
     /// Paroles qui défilent : la ligne en cours au centre, les autres s'estompent.
@@ -376,17 +376,17 @@ impl RadioApp<'_> {
     }
 
     fn tab_blind_test(&mut self, ui: &mut egui::Ui) {
-        section_title(ui, "Test à l'aveugle");
+        section_title(ui, "Blind test");
         let Some(test) = &self.blind else {
             ui.label(egui::RichText::new(
                 "Écoute A et B, puis dis lequel tu préfères. L'un est l'original, l'autre la version radio, \
                  dans un ordre tiré au hasard, et au même volume perçu.",
             ).color(TEXT));
-            note(ui, &format!("{BLIND_ROUNDS} manches. Lance un morceau avant de commencer."));
+            note(ui, &format!("{BLIND_ROUNDS} rounds. Play a song before you start."));
             if !self.core.running() && !self.demo {
-                ui.label(egui::RichText::new("Le son est arrêté : démarre-le avec le bouton marche.").color(WARM).size(12.0));
+                ui.label(egui::RichText::new("Sound is off. Turn it on with the power button.").color(WARM).size(12.0));
             }
-            if pill_button(ui, "Commencer le test", 160.0, true).clicked() {
+            if pill_button(ui, "Start the test", 160.0, true).clicked() {
                 self.start_blind_test();
             }
             return;
@@ -395,7 +395,7 @@ impl RadioApp<'_> {
         // Fin de la révélation : manche suivante (ou fin du test).
         if let Some((_, at)) = test.reveal {
             if self.time - at > 1.6 {
-                let test = self.blind.as_mut().expect("test en cours");
+                let test = self.blind.as_mut().expect("blind test running");
                 test.reveal = None;
                 if test.picks.len() < BLIND_ROUNDS {
                     test.a_is_radio = test.next_random();
@@ -413,20 +413,20 @@ impl RadioApp<'_> {
             let p = ui.painter();
             glow(p, rect.center(), 140.0, accent(), 0.8);
             text(p, rect.center() - Vec2::new(0.0, 16.0), Align2::CENTER_CENTER, &format!("{r} / {total}"), 40.0, accent());
-            text(p, rect.center() + Vec2::new(0.0, 26.0), Align2::CENTER_CENTER, "manches où tu as préféré la radio", 13.0, TEXT);
+            text(p, rect.center() + Vec2::new(0.0, 26.0), Align2::CENTER_CENTER, "rounds where you preferred the radio", 13.0, TEXT);
             let verdict = match r {
-                r if r * 5 >= total * 4 => "La version radio te plaît nettement plus.",
-                r if r * 5 >= total * 3 => "Plutôt la radio, mais ce n'est pas tranché.",
-                r if r * 5 >= total * 2 => "Pas de préférence claire : les deux se valent pour toi.",
-                _ => "Tu préfères plutôt l'original. Essaie un preset plus doux ?",
+                r if r * 5 >= total * 4 => "You clearly prefer the radio version.",
+                r if r * 5 >= total * 3 => "You lean toward the radio, but it's close.",
+                r if r * 5 >= total * 2 => "No clear preference: both sound as good to you.",
+                _ => "You lean toward the original. Try a softer preset?",
             };
             note(ui, verdict);
             ui.horizontal(|ui| {
-                if pill_button(ui, "Recommencer", 120.0, true).clicked() {
+                if pill_button(ui, "Try again", 120.0, true).clicked() {
                     self.stop_blind_test();
                     self.start_blind_test();
                 }
-                if pill_button(ui, "Terminer", 100.0, false).clicked() {
+                if pill_button(ui, "Done", 100.0, false).clicked() {
                     self.stop_blind_test();
                 }
             });
@@ -434,7 +434,7 @@ impl RadioApp<'_> {
         }
 
         let round = (test.picks.len() + usize::from(test.reveal.is_none())).min(BLIND_ROUNDS);
-        note(ui, &format!("Manche {round} sur {BLIND_ROUNDS} · volume égal activé"));
+        note(ui, &format!("Round {round} of {BLIND_ROUNDS} · match volume on"));
         // Points de progression.
         let (dots, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
         for k in 0..BLIND_ROUNDS {
@@ -449,7 +449,7 @@ impl RadioApp<'_> {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
             let p = ui.painter();
             glow(p, rect.center(), 120.0 * t, accent(), t);
-            let msg = if picked_radio { "Tu as choisi la radio" } else { "Tu as choisi l'original" };
+            let msg = if picked_radio { "You picked the radio" } else { "You picked the original" };
             text(p, rect.center(), Align2::CENTER_CENTER, msg, 22.0 * (0.8 + 0.2 * t), accent().gamma_multiply(t));
             return;
         }
@@ -469,14 +469,14 @@ impl RadioApp<'_> {
             self.apply_blind();
         }
         ui.add_space(66.0);
-        note(ui, "Passe de A à B autant que tu veux, puis choisis :");
+        note(ui, "Switch between A and B as much as you like, then choose:");
         let mut pick = None;
         ui.horizontal(|ui| {
             let half = (ui.available_width() - 8.0) / 2.0;
-            if pill_button(ui, "Je préfère A", half, false).clicked() {
+            if pill_button(ui, "I prefer A", half, false).clicked() {
                 pick = Some(0);
             }
-            if pill_button(ui, "Je préfère B", half, false).clicked() {
+            if pill_button(ui, "I prefer B", half, false).clicked() {
                 pick = Some(1);
             }
         });
@@ -489,7 +489,7 @@ impl RadioApp<'_> {
             }
         }
         ui.add_space(6.0);
-        if pill_button(ui, "Abandonner", 110.0, false).clicked() {
+        if pill_button(ui, "Give up", 110.0, false).clicked() {
             self.stop_blind_test();
         }
     }
@@ -501,17 +501,17 @@ impl RadioApp<'_> {
         section_title(ui, "Audio");
         egui::Grid::new("devices").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
             let core = &mut *self.core;
-            ui.label(egui::RichText::new("Entrée").color(MUTED));
+            ui.add(egui::Label::new(egui::RichText::new("Input").color(MUTED)).extend());
             let current = core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone());
-            egui::ComboBox::from_id_salt("input").width(width - 110.0).selected_text(current).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("input").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
                 for (i, d) in core.inputs.iter().enumerate() {
                     restart |= ui.selectable_value(&mut core.sel_in, Some(i), &d.name).changed();
                 }
             });
             ui.end_row();
-            ui.label(egui::RichText::new("Sortie").color(MUTED));
+            ui.add(egui::Label::new(egui::RichText::new("Output").color(MUTED)).extend());
             let current = core.sel_out.map_or_else(|| "—".into(), |i| core.outputs[i].name.clone());
-            egui::ComboBox::from_id_salt("output").width(width - 110.0).selected_text(current).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("output").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
                 for (i, d) in core.outputs.iter().enumerate() {
                     if ui.selectable_label(core.sel_out == Some(i), &d.name).clicked() && core.sel_out != Some(i) {
                         new_output = Some(i);
@@ -523,7 +523,7 @@ impl RadioApp<'_> {
         if let Some(i) = new_output {
             self.core.switch_output(i);
         }
-        if pill_button(ui, "Actualiser la liste", 160.0, false).clicked() {
+        if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
             self.core.refresh_devices();
             restart = true;
         }
@@ -535,28 +535,28 @@ impl RadioApp<'_> {
             if toggle(ui, "follow_default", &mut on) {
                 self.core.set_follow_default(on);
             }
-            ui.label(egui::RichText::new("Suivre la sortie par défaut du système").color(TEXT));
+            ui.label(egui::RichText::new("Follow the system default output").color(TEXT));
         });
         ui.horizontal(|ui| {
             let mut on = self.core.per_output;
             if toggle(ui, "per_output", &mut on) {
                 self.core.set_per_output(on);
             }
-            ui.label(egui::RichText::new("Réglages séparés par sortie").color(TEXT));
+            ui.label(egui::RichText::new("Separate settings per output").color(TEXT));
         });
-        note(ui, "Casque et enceintes gardent chacun leur preset, leur égaliseur et leur correction casque.");
+        note(ui, "Headphones and speakers each keep their own preset, EQ and headphone correction.");
 
         ui.add_space(6.0);
-        section_title(ui, "Volume auto");
+        section_title(ui, "Auto volume");
         let mut s = self.core.settings;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Cible").color(TEXT));
+            ui.label(egui::RichText::new("Target").color(TEXT));
             let slider = egui::Slider::new(&mut s.agc_target_lufs, -24.0..=-8.0).step_by(0.5).suffix(" LUFS");
             if ui.add(slider).changed() {
                 self.core.set_settings(s);
             }
         });
-        note(ui, "−16 LUFS : niveau courant du streaming. Plus haut = plus fort et plus compressé.");
+        note(ui, "−16 LUFS is the usual streaming level. Higher means louder and more compressed.");
 
         ui.add_space(6.0);
         section_title(ui, "Loudness");
@@ -565,21 +565,21 @@ impl RadioApp<'_> {
             if toggle(ui, "loudness", &mut s.loudness) {
                 self.core.set_settings(s);
             }
-            ui.label(egui::RichText::new("Loudness automatique").color(TEXT));
+            ui.label(egui::RichText::new("Auto loudness").color(TEXT));
         });
         if cfg!(windows) {
-            note(ui, "À bas volume, l'oreille perd les graves et les aigus : Radio FX les remonte selon le volume de Windows.");
+            note(ui, "At low volume, your ears lose bass and treble. Radio FX brings them back based on the Windows volume.");
             if self.core.settings.loudness {
                 let volume = self.core.params.system_volume_db.get();
                 let (bass, treble) = crate::dsp::RadioChain::loudness_for(volume);
-                note(ui, &format!("Volume Windows {volume:.0} dB → graves {bass:+.1} dB, aigus {treble:+.1} dB"));
+                note(ui, &format!("Windows volume {volume:.0} dB → bass {bass:+.1} dB, treble {treble:+.1} dB"));
             }
         } else {
-            note(ui, "Disponible sur Windows (le volume du système n'est pas lisible ici).");
+            note(ui, "Windows only (the system volume can't be read here).");
         }
 
         ui.add_space(6.0);
-        section_title(ui, "Apparence");
+        section_title(ui, "Appearance");
         self.draw_accent_picker(ui);
         if cfg!(windows) {
             ui.horizontal(|ui| {
@@ -587,9 +587,9 @@ impl RadioApp<'_> {
                 if toggle(ui, "translucent", &mut on) {
                     self.core.set_translucent(on);
                 }
-                ui.label(egui::RichText::new("Fond transparent flou").color(TEXT));
+                ui.label(egui::RichText::new("Blurred transparent background").color(TEXT));
             });
-            note(ui, "Effet calculé par Windows lui-même : il ne consomme presque rien.");
+            note(ui, "Windows draws this effect itself, so it costs almost nothing.");
         }
 
         if platform::SUPPORTS_TRAY {
@@ -600,10 +600,10 @@ impl RadioApp<'_> {
                 if toggle(ui, "autostart", &mut on) {
                     self.core.set_autostart(on);
                 }
-                ui.label(egui::RichText::new("Lancer avec Windows").color(TEXT));
+                ui.label(egui::RichText::new("Launch with Windows").color(TEXT));
             });
             note(ui, &format!(
-                "{} bascule entre Original et Radio. Fermer la fenêtre laisse Radio FX actif dans la zone de notification.",
+                "{} switches between Original and Radio. Closing the window keeps Radio FX running in the system tray.",
                 platform::HOTKEY_LABEL
             ));
         }
@@ -611,16 +611,16 @@ impl RadioApp<'_> {
         ui.add_space(6.0);
         section_title(ui, "Version");
         let update_text = match self.core.updater.state() {
-            UpdateState::Checking => "recherche de mise à jour…".to_string(),
-            UpdateState::UpToDate => "à jour".to_string(),
-            UpdateState::Available { .. } => "mise à jour disponible".to_string(),
-            UpdateState::Downloading => "téléchargement…".to_string(),
-            UpdateState::Installed => "redémarrage…".to_string(),
-            UpdateState::Unavailable(e) => format!("mises à jour indisponibles : {e}"),
-            UpdateState::Failed(e) => format!("échec de la mise à jour : {e}"),
+            UpdateState::Checking => "checking for updates…".to_string(),
+            UpdateState::UpToDate => "up to date".to_string(),
+            UpdateState::Available { .. } => "update available".to_string(),
+            UpdateState::Downloading => "downloading…".to_string(),
+            UpdateState::Installed => "restarting…".to_string(),
+            UpdateState::Unavailable(e) => format!("updates unavailable: {e}"),
+            UpdateState::Failed(e) => format!("update failed: {e}"),
         };
         note(ui, &format!("{} · {update_text}", updater::short_commit()));
-        if pill_button(ui, "Quitter Radio FX", 150.0, false).clicked() {
+        if pill_button(ui, "Quit Radio FX", 150.0, false).clicked() {
             self.core.quit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }

@@ -41,11 +41,11 @@ pub(super) fn format_freq(f: f32) -> String {
 
 pub(super) fn kind_label(k: FilterKind) -> &'static str {
     match k {
-        FilterKind::Peak => "Cloche",
-        FilterKind::LowShelf => "Plateau bas",
-        FilterKind::HighShelf => "Plateau haut",
-        FilterKind::LowPass => "Passe-bas",
-        FilterKind::HighPass => "Passe-haut",
+        FilterKind::Peak => "Bell",
+        FilterKind::LowShelf => "Low shelf",
+        FilterKind::HighShelf => "High shelf",
+        FilterKind::LowPass => "Low-pass",
+        FilterKind::HighPass => "High-pass",
     }
 }
 

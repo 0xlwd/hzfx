@@ -153,7 +153,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let p = path().ok_or("Dossier de configuration introuvable.")?;
+        let p = path().ok_or("Config folder not found.")?;
         if let Some(dir) = p.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }

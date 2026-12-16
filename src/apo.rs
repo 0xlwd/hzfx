@@ -68,7 +68,7 @@ fn value_after(tokens: &[&str], key: &str) -> Option<f32> {
 impl Accumulator {
     fn read_file(&mut self, path: &Path, depth: usize) -> Result<(), String> {
         if depth > 8 {
-            return Err("Trop d'Include imbriqués.".into());
+            return Err("Too many nested Include lines.".into());
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
         // APO écrit en UTF-8, parfois avec BOM ; on tolère le reste.
@@ -95,12 +95,12 @@ impl Accumulator {
                 "include" => {
                     for file in args.split(';').map(str::trim).filter(|f| !f.is_empty()) {
                         if let Err(e) = self.read_file(&base.join(file), depth + 1) {
-                            self.warnings.push(format!("Include ignoré : {e}"));
+                            self.warnings.push(format!("Include skipped: {e}"));
                         }
                     }
                 }
                 "device" | "channel" | "stage" => {}
-                _ => self.warnings.push(format!("Ligne ignorée : {line}")),
+                _ => self.warnings.push(format!("Line skipped: {line}")),
             }
         }
     }
@@ -118,12 +118,12 @@ impl Accumulator {
             Some("LP" | "LPQ") => FilterKind::LowPass,
             Some("HP" | "HPQ") => FilterKind::HighPass,
             _ => {
-                self.warnings.push(format!("Filtre non pris en charge : {line}"));
+                self.warnings.push(format!("Unsupported filter: {line}"));
                 return;
             }
         };
         let Some(freq) = value_after(&tokens, "Fc") else {
-            self.warnings.push(format!("Filtre sans fréquence : {line}"));
+            self.warnings.push(format!("Filter without a frequency: {line}"));
             return;
         };
         let gain_db = value_after(&tokens, "Gain").unwrap_or(0.0);
@@ -163,7 +163,7 @@ impl Accumulator {
             self.bands.extend(fitted);
         }
         if self.bands.len() > MAX_FILTERS {
-            self.warnings.push(format!("{} filtres : seuls les {MAX_FILTERS} premiers sont gardés.", self.bands.len()));
+            self.warnings.push(format!("{} filters: only the first {MAX_FILTERS} are kept.", self.bands.len()));
             self.bands.truncate(MAX_FILTERS);
         }
         ApoImport {

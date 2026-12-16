@@ -24,11 +24,11 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico")
             .set("ProductName", "Radio FX")
-            .set("FileDescription", "Radio FX — son radio FM pour Spotify")
+            .set("FileDescription", "Radio FX — FM radio sound for Spotify")
             .set("LegalCopyright", "Radio FX");
         if let Err(e) = res.compile() {
             // Sans les outils de ressources Windows, l'exe reste valide, juste sans icône.
-            println!("cargo:warning=Icône non intégrée : {e}");
+            println!("cargo:warning=Icon not embedded: {e}");
         }
     }
 }

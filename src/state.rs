@@ -146,9 +146,9 @@ impl Core {
 
         self.status = if self.sel_in.is_none() {
             if cfg!(target_os = "macos") {
-                "BlackHole introuvable. Installe BlackHole 2ch (voir le README).".into()
+                "BlackHole not found. Install BlackHole 2ch (see the README).".into()
             } else {
-                "Câble virtuel introuvable. Installe VB-CABLE (voir le README).".into()
+                "Virtual cable not found. Install VB-CABLE (see the README).".into()
             }
         } else {
             String::new()
@@ -158,7 +158,7 @@ impl Core {
     pub fn start(&mut self) {
         self.engine = None;
         let (Some(i), Some(o)) = (self.sel_in, self.sel_out) else {
-            self.status = "Choisis une entrée et une sortie.".into();
+            self.status = "Pick an input and an output.".into();
             return;
         };
         match audio::start(
@@ -185,7 +185,7 @@ impl Core {
     pub fn check_engine(&mut self) {
         if self.engine.as_ref().is_some_and(|e| e.failed.load(Ordering::Relaxed)) {
             self.engine = None;
-            self.status = "Périphérique perdu : reconnexion en cours…".into();
+            self.status = "Device lost, reconnecting…".into();
             self.reconnect_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }
@@ -363,7 +363,7 @@ impl Core {
     pub fn set_autostart(&mut self, on: bool) {
         match platform::set_autostart(on) {
             Ok(()) => self.autostart = on,
-            Err(e) => self.status = format!("Démarrage automatique : {e}"),
+            Err(e) => self.status = format!("Launch at startup: {e}"),
         }
     }
 
@@ -400,7 +400,7 @@ impl Core {
         let config = self.current_config();
         if config != self.saved {
             if let Err(e) = config.save() {
-                eprintln!("Sauvegarde impossible : {e}");
+                eprintln!("Can't save settings: {e}");
             }
             self.saved = config;
         }

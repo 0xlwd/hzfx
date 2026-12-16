@@ -1,137 +1,140 @@
 # Radio FX
 
-Petite app Windows et Mac en Rust qui donne un **son de radio FM** à tout ce que joue Spotify (ou n'importe quelle autre app).
+A small Windows and Mac app, written in Rust, that gives an **FM radio sound** to whatever Spotify (or any other app) is playing.
 
-Spotify n'autorise pas l'accès à son flux audio. Radio FX traite donc le son **après** Spotify : Spotify joue dans un câble audio virtuel, Radio FX lit ce câble, applique le traitement, puis envoie le résultat à ton casque ou tes enceintes.
+Spotify doesn't give access to its audio stream. So Radio FX processes the sound **after** Spotify: Spotify plays into a virtual audio cable, Radio FX reads that cable, processes the sound, then sends it to your headphones or speakers.
 
 ```
-Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──► Casque / enceintes
+Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──► Headphones / speakers
 ```
 
-## Installation
+## Install on Windows
 
-1. Installe **VB-CABLE** (gratuit) depuis [vb-audio.com/Cable](https://vb-audio.com/Cable/) : lance `VBCABLE_Setup_x64.exe` en administrateur, puis redémarre.
-2. Garde ton casque comme sortie par défaut de Windows.
-3. Dans **Paramètres Windows > Système > Son > Mélangeur de volume**, règle la sortie de **Spotify** sur **CABLE Input**. Seul Spotify passe alors par le traitement.
-4. Lance `radio-fx.exe`. L'app trouve le câble toute seule et démarre.
+1. Install **VB-CABLE** (free) from [vb-audio.com/Cable](https://vb-audio.com/Cable/): run `VBCABLE_Setup_x64.exe` as administrator, then restart.
+2. Keep your headphones as the Windows default output.
+3. In **Windows Settings > System > Sound > Volume mixer**, set the **Spotify** output to **CABLE Input**. Only Spotify then goes through the processing.
+4. Run `radio-fx.exe`. The app finds the cable on its own and starts.
 
-Le câble et la sortie peuvent avoir des fréquences différentes (44,1 / 48 kHz…) : Radio FX convertit.
+The cable and the output can run at different sample rates (44.1 / 48 kHz…): Radio FX converts between them.
 
-## Installation sur Mac
+## Install on Mac
 
-1. Installe **BlackHole 2ch** (gratuit) : `brew install blackhole-2ch`, ou depuis [existential.audio/blackhole](https://existential.audio/blackhole/).
-2. Dans **Réglages Système > Son > Sortie**, choisis **BlackHole 2ch**. Sur Mac, on ne peut pas choisir la sortie d'une seule app : tout le son du Mac passe donc par Radio FX.
-3. Télécharge `radio-fx-macos.zip` dans la release, dézippe, et glisse **Radio FX** dans Applications.
-4. L'app n'est pas signée par un compte développeur Apple : au premier lancement, fais **clic droit > Ouvrir**, ou lance `xattr -dr com.apple.quarantine "/Applications/Radio FX.app"`.
-5. Autorise l'accès au **micro** (c'est ainsi que macOS appelle la lecture de BlackHole) et le contrôle de **Spotify** (pour le morceau en cours).
-6. Dans le panneau **Réglages** de l'app, vérifie que la sortie est ton casque ou tes enceintes.
+1. Install **BlackHole 2ch** (free): `brew install blackhole-2ch`, or from [existential.audio/blackhole](https://existential.audio/blackhole/).
+2. In **System Settings > Sound > Output**, pick **BlackHole 2ch**. macOS can't route a single app, so all the Mac's sound goes through Radio FX.
+3. Download `radio-fx-macos.zip` from the release, unzip it and drag **Radio FX** to Applications.
+4. The app isn't signed with an Apple developer account. On first launch, **right-click > Open**, or run `xattr -dr com.apple.quarantine "/Applications/Radio FX.app"`.
+5. Allow **microphone** access (that's what macOS calls reading from BlackHole) and control of **Spotify** (for the current song).
+6. In the app's **Settings** tab, check that the output is your headphones or speakers.
 
-Limites sur Mac : les touches de volume ne pilotent pas BlackHole (règle le volume dans Spotify ou sur ton casque), et il n'y a ni zone de notification, ni démarrage automatique, ni mise à jour automatique.
+Mac limits: the volume keys don't control BlackHole (set the volume in Spotify or on your headphones). There's no system tray, launch at startup, auto-update or auto loudness.
 
-## Télécharger l'app
+## Download
 
-Chaque push sur `main` compile l'app sur GitHub Actions et met à jour la release **latest** (onglet **Releases** du repo) : `radio-fx.exe` pour Windows, `radio-fx-macos.zip` pour Mac.
+Every push to `main` builds the app on GitHub Actions and updates the **latest** release (the repo's **Releases** tab): `radio-fx.exe` for Windows, `radio-fx-macos.zip` for Mac.
 
-Pour compiler toi-même :
+To build it yourself:
 
 ```sh
 cargo build --release
 # → target/release/radio-fx.exe
 ```
 
-## Le traitement
+## The processing
 
-| Étape | Rôle |
+| Step | What it does |
 |---|---|
-| Passe-haut 30 Hz | Retire les infra-basses qui feraient pomper la compression |
-| EQ | Plateau grave (110 Hz), creux bas-médiums (350 Hz), plateau aigu (6 kHz) |
-| Volume auto (AGC) | Ramène lentement chaque morceau au même niveau, mesuré comme l'oreille (pondération K) |
-| Drive | Pousse le signal dans la compression |
-| Basses+ | Ajoute les harmoniques des graves : on les entend même sur un petit casque |
-| Brillance | « Exciter » : harmoniques dans les aigus, pour plus d'air |
-| Compression 5 bandes | Coupures à 120 Hz, 400 Hz, 2 kHz et 6 kHz ; chaque bande compressée à part |
-| Largeur stéréo | Traitement mid/side ; tout ce qui est sous 120 Hz passe en mono |
-| Clipper doux | Arrondit les pics restants, calculé à double fréquence pour éviter les sons parasites |
-| Limiteur avec anticipation | Voit les pics 2 ms à l'avance ; plafond à −0,3 dBFS |
-| Volume | Baisse le son traité, pour comparer à volume égal avec l'original |
+| 30 Hz high-pass | Removes sub-bass that would make the compression pump |
+| EQ | Low shelf (110 Hz), low-mid dip (350 Hz), high shelf (6 kHz) |
+| Auto volume (AGC) | Slowly brings every song to the same level, measured like the ear hears it (K-weighting) |
+| Drive | Pushes the signal into the compression |
+| Bass+ | Adds bass harmonics, so you hear the bass even on small headphones |
+| Air | Exciter: adds harmonics in the highs |
+| 5-band compression | Splits at 120 Hz, 400 Hz, 2 kHz and 6 kHz, and compresses each band on its own |
+| Stereo width | Mid/side processing. Everything below 120 Hz goes mono |
+| Auto loudness | Optional (Windows). Adds bass and treble when the Windows volume is low |
+| Soft clipper | Rounds off the remaining peaks, at twice the sample rate to avoid artifacts |
+| Look-ahead limiter | Sees peaks 2 ms ahead. Ceiling at −0.3 dBFS |
+| Volume | Lowers the processed sound, to compare with the original at the same level |
 
-En plus, dans le panneau latéral :
+In the side panel:
 
-| Étape | Rôle |
+| Step | What it does |
 |---|---|
-| Égaliseur perso | 6 bandes réglables à la souris, juste après l'EQ fixe |
-| Correction casque | Import d'une config Equalizer APO (Preamp, Filter, GraphicEQ, Include), appliquée en toute fin, sur l'original comme sur la radio |
+| Custom EQ | 6 bands you drag with the mouse, right after the fixed EQ |
+| Headphone correction | Imports an Equalizer APO config (Preamp, Filter, GraphicEQ, Include). Applied last, on both the original and the radio sound |
 
-**Volume égal** ramène le son traité au même volume perçu que l'original, pour comparer honnêtement. Le volume perçu s'affiche en **LUFS** (l'unité des plateformes de streaming).
+**Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 
-Quatre presets : **Doux**, **Pop FM**, **Urbain** et **Nuit** (compression maximale : on entend tout à faible volume, sans pics).
+Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks).
 
-**Loudness automatique** (Windows, dans Réglages) : à bas volume, l'oreille perd les graves et les aigus. Radio FX lit le volume de Windows et les remonte d'autant plus qu'il est bas (jusqu'à +9 dB de graves et +4 dB d'aigus). Les potards se règlent en glissant verticalement ; **Maj** donne un réglage fin, le **double-clic** revient à la valeur du preset.
+**Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
 
-## Au quotidien
+Drag the knobs up and down. **Shift** gives fine control, and a **double-click** goes back to the preset value.
 
-- Le bouton à **curseurs** dans l'en-tête élargit la fenêtre et ouvre un panneau à onglets : **Égaliseur**, **Casque**, **Presets** (tes presets perso), **Paroles** (synchronisées, via [LRCLIB](https://lrclib.net)) et **Réglages**.
-- Glisser un fichier de config Equalizer APO sur la fenêtre l'importe comme correction casque. Pense alors à désactiver Equalizer APO sur ce casque, sinon la correction s'applique deux fois.
-- Le bouton en coin du spectre ouvre le **visualiseur plein écran** (Échap pour quitter).
-- Sous le titre, la **barre de progression** permet d'avancer dans le morceau (clic ou glisser).
-- Le fond de la fenêtre reprend lentement les **couleurs de la pochette**.
-- Les **paroles** défilent en karaoké : la ligne en cours se colore au fil du chant (mot par mot quand LRCLIB a ce niveau de détail).
-- L'onglet **Test** lance un **test à l'aveugle** : 5 manches où A et B sont l'original et la radio dans un ordre au hasard, à volume égal.
-- Radio FX **suit la sortie par défaut** du système (casque → enceintes) et garde des **réglages séparés par sortie** : preset, égaliseur et correction casque. Les deux se désactivent dans **Réglages**.
-- Si un périphérique est débranché, Radio FX **se reconnecte tout seul** dès qu'il revient.
+## Daily use
 
-- Le **morceau en cours** (titre, artiste, pochette) s'affiche avec des boutons précédent / lecture / suivant. Ces infos viennent de l'API média de Windows : pas besoin de l'API Spotify. Le halo du spectre prend la couleur de la pochette.
-- Le **mode compact** (bouton à côté de réduire) transforme la fenêtre en petite barre toujours au premier plan, avec pochette, boutons de lecture, progression et spectre. Double-clic dessus pour revenir au mode complet.
-- La **couleur d'accent** se choisit dans **Réglages**.
+- The **sliders** button in the header widens the window and opens a tabbed panel: **EQ**, **Phones**, **Presets** (your own presets), **Lyrics** (synced, from [LRCLIB](https://lrclib.net)), **Test** and **Settings**.
+- Drop an Equalizer APO config file on the window to import it as headphone correction. Then turn off Equalizer APO for those headphones, or the correction is applied twice.
+- The button in the corner of the spectrum opens the **fullscreen visualizer** (Esc to exit).
+- The **progress bar** under the title lets you seek in the song (click or drag).
+- The window background slowly takes the **colors of the artwork**.
+- **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
+- The **Test** tab runs a **blind test**: 5 rounds where A and B are the original and the radio sound in random order, at matched volume.
+- Radio FX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
+- If a device is unplugged, Radio FX **reconnects on its own** when it comes back.
+- The **current song** (title, artist, artwork) shows with previous / play / next buttons. This comes from the Windows media API, so there's no need for the Spotify API. The spectrum glow takes the artwork's color.
+- **Compact mode** (the button next to minimize) turns the window into a small always-on-top bar with the artwork, playback buttons, progress and spectrum. Double-click it to go back to the full window.
+- Pick the **accent color** in **Settings**.
+- **Closing the window** keeps Radio FX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click for the menu.
+- **Ctrl + Alt + R** switches between Original and Radio, even with the window closed.
+- Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
+- Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac).
+- Running the exe while it's already running just reopens the window.
+- **Updates**: at startup, the app compares its commit with the `latest` release and shows an **Update** button.
 
-- **Fermer la fenêtre** laisse Radio FX tourner dans la **zone de notification** : la fenêtre et son rendu graphique sont libérés, seul le moteur audio reste en mémoire. Clic sur l'icône pour la rouvrir, clic droit pour le menu.
-- **Ctrl + Alt + R** bascule entre Original et Radio, même fenêtre fermée.
-- **Lancer avec Windows** se règle dans **Réglages**. L'app démarre alors directement dans la zone de notification.
-- Les réglages et les périphériques choisis sont sauvegardés dans `%APPDATA%\RadioFX\config.ini`.
-- Relancer l'exe alors qu'il tourne déjà rouvre simplement la fenêtre.
-- **Mises à jour** : au démarrage, l'app compare son commit à celui de la release `latest` et propose un bouton **Mettre à jour**. Ça ne marche que si le dépôt (ou au moins la release) est **public** : un dépôt privé renvoie « introuvable ».
+## Known limits
 
-## Limites connues
-
-- **Pas d'accélération** du morceau : le son arrive en temps réel, on ne peut pas le lire plus vite qu'il n'arrive.
-- Environ **35 ms de latence**, sans importance pour de la musique.
-- Avec la fenêtre ouverte, le rendu OpenGL occupe ~100 Mo de RAM.
+- **No speed-up**: the sound arrives in real time, so it can't play faster than it arrives.
+- About **35 ms of latency**, which doesn't matter for music.
+- With the window open, OpenGL rendering uses about 50 MB of RAM.
 
 ## Structure
 
 ```
 src/
-├── main.rs        Boucle principale : fenêtre ↔ zone de notification
-├── state.rs       État qui survit à la fenêtre (moteur, réglages, périphériques)
-├── ui/            Interface egui dessinée à la main, animations
-│   ├── mod.rs         Fenêtre, colonne principale, mode compact
-│   ├── panel.rs       Panneau latéral à onglets
-│   ├── eq_graph.rs    Graphe de fréquences et points d'égaliseur
-│   └── visualizer.rs  Visualiseur plein écran
-├── audio.rs       Capture et lecture (cpal / WASAPI), ring buffer, dérive d'horloge
-├── platform.rs    Zone de notification, raccourci global, démarrage auto (Windows)
-├── config.rs      Sauvegarde des réglages
-├── params.rs      Réglages, presets, vumètres partagés sans verrou (atomics)
-├── media.rs       Morceau en cours et contrôles (API média de Windows, AppleScript sur Mac)
-├── lyrics.rs      Paroles synchronisées (LRCLIB)
-├── apo.rs         Import des configs Equalizer APO
-├── updater.rs     Mise à jour depuis la release GitHub
-├── icon.rs        Icône générée par le code
+├── main.rs        Main loop: window ↔ system tray
+├── state.rs       State that outlives the window (engine, settings, devices)
+├── ui/            Hand-drawn egui interface, animations
+│   ├── mod.rs         Window, main column, compact mode, fonts
+│   ├── panel.rs       Tabbed side panel
+│   ├── eq_graph.rs    Frequency graph and EQ points
+│   └── visualizer.rs  Fullscreen visualizer
+├── audio.rs       Capture and playback (cpal / WASAPI), ring buffer, clock drift
+├── platform.rs    System tray, global hotkey, launch at startup, system volume (Windows)
+├── config.rs      Saves the settings
+├── params.rs      Settings, presets, lock-free shared meters (atomics)
+├── media.rs       Current song and controls (Windows media API, AppleScript on Mac)
+├── lyrics.rs      Synced lyrics (LRCLIB)
+├── apo.rs         Equalizer APO config import
+├── updater.rs     Updates from the GitHub release
+├── icon.rs        Icon drawn by code
 └── dsp/
-    ├── mod.rs         Chaîne radio + analyseur de spectre
-    ├── biquad.rs      Filtres (RBJ cookbook)
-    ├── dynamics.rs    AGC, compresseur, clipper, limiteur
-    ├── filters.rs     Bancs de filtres (EQ, casque), mesure LUFS
-    └── resampler.rs   Rééchantillonneur à ratio variable (Hermite)
-build.rs           Icône et infos de l'exe, commit du build
-assets/            Icônes (régénérées par `cargo test export_icon -- --ignored`)
-packaging/macos/   Info.plist et script de construction du .app
+    ├── mod.rs         Radio chain + spectrum analyzer
+    ├── biquad.rs      Filters (RBJ cookbook)
+    ├── dynamics.rs    AGC, compressor, clipper, limiter
+    ├── filters.rs     Filter banks (EQ, headphones), LUFS meter
+    └── resampler.rs   Variable-ratio resampler (Hermite)
+build.rs           Exe icon and metadata, build commit
+assets/            Icons (regenerate with `cargo test export_icon -- --ignored`) and fonts
+packaging/macos/   Info.plist and .app build script
 ```
 
-Les seuls blocs `unsafe` sont des appels Win32 dans `platform.rs` (instance unique, boucle de messages de la zone de notification) et `media.rs` (initialisation WinRT), commentés un par un.
+The only `unsafe` blocks are Win32 and COM calls in `platform.rs` (single instance, tray message loop, system volume) and `media.rs` (WinRT setup), each with a comment.
 
-`RADIO_FX_DEMO=1` anime les vumètres sans audio, pratique pour travailler l'interface.
+`RADIO_FX_DEMO=1` animates the meters without audio, which helps when working on the interface.
 
-## Licence
+## License
 
-MIT, voir [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
+
+Fonts: [Space Grotesk](https://github.com/floriankarsten/space-grotesk) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), both under the SIL Open Font License (`assets/fonts/`).

@@ -72,7 +72,7 @@ fn main() {
                 Box::new(|cc| Ok(Box::new(ui::RadioApp::new(cc, &mut core)))),
             );
             if let Err(e) = result {
-                eprintln!("Impossible d'ouvrir la fenêtre : {e}");
+                eprintln!("Can't open the window: {e}");
                 break;
             }
             core.save_now();

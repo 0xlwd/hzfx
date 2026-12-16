@@ -32,7 +32,7 @@ pub struct DeviceEntry {
 fn device_name(d: &Device) -> String {
     d.description()
         .map(|desc| desc.name().to_string())
-        .unwrap_or_else(|_| "Périphérique inconnu".into())
+        .unwrap_or_else(|_| "Unknown device".into())
 }
 
 pub fn list_inputs() -> Vec<DeviceEntry> {
@@ -82,7 +82,7 @@ fn f32_config(
             && (c.min_sample_rate()..=c.max_sample_rate()).contains(&rate)
     })
     .map(|c| c.with_sample_rate(rate).config())
-    .ok_or_else(|| format!("{label} : aucun format 32 bits flottant disponible."))
+    .ok_or_else(|| format!("{label}: no 32-bit float format available."))
 }
 
 pub fn start(
@@ -95,13 +95,13 @@ pub fn start(
         input.default_input_config(),
         input.supported_input_configs().map_err(|e| e.to_string())?,
         1,
-        "Entrée",
+        "Input",
     )?;
     let out_config = f32_config(
         output.default_output_config(),
         output.supported_output_configs().map_err(|e| e.to_string())?,
         2,
-        "Sortie",
+        "Output",
     )?;
     let in_rate = in_config.sample_rate;
     let out_rate = out_config.sample_rate;
@@ -177,12 +177,12 @@ pub fn start(
             in_config,
             on_input,
             move |e| {
-                eprintln!("Erreur entrée : {e}");
+                eprintln!("Input error: {e}");
                 in_failed.store(true, Ordering::Relaxed);
             },
             None,
         )
-        .map_err(|e| format!("Impossible d'ouvrir l'entrée : {e}"))?;
+        .map_err(|e| format!("Can't open the input: {e}"))?;
 
     let out_failed = failed.clone();
     let output_stream = output
@@ -195,7 +195,7 @@ pub fn start(
             },
             None,
         )
-        .map_err(|e| format!("Impossible d'ouvrir la sortie : {e}"))?;
+        .map_err(|e| format!("Can't open the output: {e}"))?;
 
     input_stream.play().map_err(|e| e.to_string())?;
     output_stream.play().map_err(|e| e.to_string())?;

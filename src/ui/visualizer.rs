@@ -85,7 +85,7 @@ impl RadioApp<'_> {
                 p,
                 Pos2::new(full.center().x, full.bottom() - 30.0),
                 Align2::CENTER_CENTER,
-                "Échap ou double-clic pour quitter",
+                "Esc or double-click to exit",
                 13.0,
                 MUTED.gamma_multiply(hint),
             );

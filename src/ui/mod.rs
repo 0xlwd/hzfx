@@ -40,12 +40,12 @@ const HOT: Color32 = Color32::from_rgb(0xff, 0x55, 0x4a);
 
 /// Couleurs d'accent proposées dans les réglages.
 pub const ACCENTS: [(&str, Color32); 6] = [
-    ("Citron", Color32::from_rgb(0xbf, 0xf2, 0x3a)),
-    ("Menthe", Color32::from_rgb(0x3d, 0xf0, 0xb0)),
-    ("Ciel", Color32::from_rgb(0x52, 0xb9, 0xff)),
-    ("Lavande", Color32::from_rgb(0xae, 0x93, 0xff)),
-    ("Corail", Color32::from_rgb(0xff, 0x7d, 0x5c)),
-    ("Rose", Color32::from_rgb(0xff, 0x6b, 0xb0)),
+    ("Lime", Color32::from_rgb(0xbf, 0xf2, 0x3a)),
+    ("Mint", Color32::from_rgb(0x3d, 0xf0, 0xb0)),
+    ("Sky", Color32::from_rgb(0x52, 0xb9, 0xff)),
+    ("Lavender", Color32::from_rgb(0xae, 0x93, 0xff)),
+    ("Coral", Color32::from_rgb(0xff, 0x7d, 0x5c)),
+    ("Pink", Color32::from_rgb(0xff, 0x6b, 0xb0)),
 ];
 
 /// Accent affiché, animé vers l'accent choisi (stocké en RGBA empaqueté).
@@ -644,11 +644,11 @@ fn pct(v: f32) -> String {
 
 /// Rangée du haut : la couleur du son. Rangée du bas : la dynamique.
 const KNOBS: [KnobSpec; 9] = [
-    KnobSpec { label: "Graves", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.bass_db },
-    KnobSpec { label: "Aigus", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.treble_db },
-    KnobSpec { label: "Basses+", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.bass_boost },
-    KnobSpec { label: "Brillance", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.brilliance },
-    KnobSpec { label: "Stéréo", min: 0.0, max: 1.6, origin: 1.0, format: pct, field: |s| &mut s.width },
+    KnobSpec { label: "Bass", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.bass_db },
+    KnobSpec { label: "Treble", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.treble_db },
+    KnobSpec { label: "Bass+", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.bass_boost },
+    KnobSpec { label: "Air", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.brilliance },
+    KnobSpec { label: "Width", min: 0.0, max: 1.6, origin: 1.0, format: pct, field: |s| &mut s.width },
     KnobSpec { label: "Drive", min: -12.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.drive_db },
     KnobSpec { label: "Compression", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.compression },
     KnobSpec { label: "Clipper", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.clip },
@@ -783,6 +783,22 @@ pub struct RadioApp<'a> {
     demo: bool,
 }
 
+/// Space Grotesk for text, JetBrains Mono for values. egui's own fonts stay
+/// behind them as a fallback for symbols they don't have.
+fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    use std::sync::Arc;
+    let mut fonts = FontDefinitions::default();
+    for (name, bytes, family) in [
+        ("space-grotesk", &include_bytes!("../../assets/fonts/SpaceGrotesk-Medium.ttf")[..], FontFamily::Proportional),
+        ("jetbrains-mono", &include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf")[..], FontFamily::Monospace),
+    ] {
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        fonts.families.entry(family).or_default().insert(0, name.into());
+    }
+    ctx.set_fonts(fonts);
+}
+
 impl<'a> RadioApp<'a> {
     pub fn new(cc: &eframe::CreationContext<'_>, core: &'a mut Core) -> Self {
         let mut style = (*cc.egui_ctx.global_style()).clone();
@@ -796,6 +812,7 @@ impl<'a> RadioApp<'a> {
         }
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         cc.egui_ctx.set_global_style(style);
+        install_fonts(&cc.egui_ctx);
 
         set_accent_now(ACCENTS[core.accent % ACCENTS.len()].1);
         let mut s = core.settings;
@@ -941,7 +958,7 @@ impl<'a> RadioApp<'a> {
 
     fn now_playing(&self) -> Option<(String, String, bool)> {
         if self.demo {
-            return Some(("Titre de démonstration".into(), "Artiste inventé".into(), true));
+            return Some(("Demo track".into(), "Made-up artist".into(), true));
         }
         self.core.media.with(|np| np.map(|n| (n.title.clone(), n.artist.clone(), n.playing)))
     }
@@ -1110,14 +1127,14 @@ impl<'a> RadioApp<'a> {
         // Pastille d'état.
         let running = self.core.running();
         let (label, color) = match (&self.core.engine, self.core.settings.radio_on) {
-            _ if self.blind.is_some() => ("Test à l'aveugle".to_string(), accent()),
-            (None, _) => ("Arrêté".to_string(), MUTED),
+            _ if self.blind.is_some() => ("Blind test".to_string(), accent()),
+            (None, _) => ("Stopped".to_string(), MUTED),
             (Some(e), true) if e.in_rate != e.out_rate => (
-                format!("En direct · {:.1} → {:.1} kHz", e.in_rate as f32 / 1000.0, e.out_rate as f32 / 1000.0),
+                format!("Live · {:.1} → {:.1} kHz", e.in_rate as f32 / 1000.0, e.out_rate as f32 / 1000.0),
                 accent(),
             ),
-            (Some(e), true) => (format!("En direct · {:.1} kHz", e.in_rate as f32 / 1000.0), accent()),
-            (Some(_), false) => ("Son original".to_string(), WARM),
+            (Some(e), true) => (format!("Live · {:.1} kHz", e.in_rate as f32 / 1000.0), accent()),
+            (Some(_), false) => ("Original sound".to_string(), WARM),
         };
         let galley = p.layout_no_wrap(label, FontId::proportional(12.5), TEXT);
         let pill = Rect::from_min_size(
@@ -1137,8 +1154,8 @@ impl<'a> RadioApp<'a> {
         // Mise à jour disponible : bouton à côté de la pastille.
         let update = self.core.updater.state();
         let update_label = match update {
-            UpdateState::Available { .. } => Some("Mettre à jour"),
-            UpdateState::Downloading => Some("Téléchargement…"),
+            UpdateState::Available { .. } => Some("Update"),
+            UpdateState::Downloading => Some("Downloading…"),
             _ => None,
         };
         if let Some(label) = update_label {
@@ -1164,7 +1181,7 @@ impl<'a> RadioApp<'a> {
         right.spacing_mut().item_spacing.x = 6.0;
         let level = self.output_level();
         if power_button(&mut right, running, level)
-            .on_hover_text(if running { "Arrêter" } else { "Démarrer" })
+            .on_hover_text(if running { "Stop" } else { "Start" })
             .clicked()
         {
             if running {
@@ -1174,24 +1191,24 @@ impl<'a> RadioApp<'a> {
             }
         }
         right.add_space(8.0);
-        let panel_hint = if self.core.panel_open { "Fermer le panneau" } else { "Égaliseur, casque, presets, paroles, réglages" };
+        let panel_hint = if self.core.panel_open { "Close the panel" } else { "EQ, headphones, presets, lyrics, settings" };
         if window_button(&mut right, WinButton::Panel).on_hover_text(panel_hint).clicked() {
             self.core.panel_open = !self.core.panel_open;
         }
-        if window_button(&mut right, WinButton::Compact).on_hover_text("Mode compact").clicked() {
+        if window_button(&mut right, WinButton::Compact).on_hover_text("Compact mode").clicked() {
             self.core.mini = true;
         }
         self.minimize_and_close(&mut right);
     }
 
     fn minimize_and_close(&mut self, ui: &mut egui::Ui) {
-        if window_button(ui, WinButton::Minimize).on_hover_text("Réduire").clicked() {
+        if window_button(ui, WinButton::Minimize).on_hover_text("Minimize").clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         let close_hint = if platform::SUPPORTS_TRAY && self.core.platform.is_some() {
-            "Fermer (Radio FX reste actif dans la zone de notification)"
+            "Close (Radio FX keeps running in the system tray)"
         } else {
-            "Fermer"
+            "Close"
         };
         if window_button(ui, WinButton::Close).on_hover_text(close_hint).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1269,8 +1286,8 @@ impl<'a> RadioApp<'a> {
             let p = ui.painter();
             let art_rect = Rect::from_min_size(block.min, Vec2::splat(58.0));
             self.draw_art(ui, art_rect);
-            text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 8.0), Align2::LEFT_TOP, "Aucune lecture", 14.0, TEXT);
-            text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 30.0), Align2::LEFT_TOP, "Lance un morceau dans Spotify", 12.0, MUTED);
+            text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 8.0), Align2::LEFT_TOP, "Nothing playing", 14.0, TEXT);
+            text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 30.0), Align2::LEFT_TOP, "Play a song in Spotify", 12.0, MUTED);
         }
 
         // Volume égal + volume perçu.
@@ -1287,7 +1304,7 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         let p = ui.painter();
-        let match_label = if matched { format!("Volume égal  {:+.1} dB", self.match_db) } else { "Volume égal".to_string() };
+        let match_label = if matched { format!("Match volume  {:+.1} dB", self.match_db) } else { "Match volume".to_string() };
         text(p, Pos2::new(inner.left() + 48.0, row_y), Align2::LEFT_CENTER, &match_label, 12.0, if matched { TEXT } else { MUTED });
         let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
         mono(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, MUTED);
@@ -1315,7 +1332,7 @@ impl<'a> RadioApp<'a> {
                 .max_rect(Rect::from_min_size(Pos2::new(spec.right() - 36.0, spec.top() + 6.0), Vec2::splat(30.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
-        if window_button(&mut corner, WinButton::Fullscreen).on_hover_text("Visualiseur plein écran").clicked() {
+        if window_button(&mut corner, WinButton::Fullscreen).on_hover_text("Fullscreen visualizer").clicked() {
             self.core.visualizer = true;
         }
         // Repères de fréquence (bandes espacées en log de 40 Hz à 16 kHz).
@@ -1328,7 +1345,7 @@ impl<'a> RadioApp<'a> {
     }
 
     fn draw_knobs(&mut self, ui: &mut egui::Ui, dt: f32) {
-        let rect = card(ui, 296.0, Some("Traitement"));
+        let rect = card(ui, 296.0, Some("Processing"));
 
         // Presets, en haut à droite de la carte.
         let preset_w = 330.0;
@@ -1344,7 +1361,7 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         if current.is_none() {
-            text(ui.painter(), Pos2::new(rect.right() - PAD - preset_w - 12.0, rect.top() + 24.0), Align2::RIGHT_CENTER, "Perso", 12.0, MUTED);
+            text(ui.painter(), Pos2::new(rect.right() - PAD - preset_w - 12.0, rect.top() + 24.0), Align2::RIGHT_CENTER, "Custom", 12.0, MUTED);
         }
 
         // Deux rangées : 5 potards puis 4, centrés dans des colonnes égales.
@@ -1375,7 +1392,7 @@ impl<'a> RadioApp<'a> {
     }
 
     fn draw_dynamics(&mut self, ui: &mut egui::Ui) {
-        let rect = card(ui, 144.0, Some("Réduction de gain"));
+        let rect = card(ui, 144.0, Some("Gain reduction"));
         self.main_bottom = rect.bottom();
 
         // AGC : interrupteur + gain actuel, en haut à droite.
@@ -1391,10 +1408,10 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         let p = ui.painter();
-        let agc_label = if agc { format!("Volume auto  {:+.1} dB", self.agc_db) } else { "Volume auto".to_string() };
+        let agc_label = if agc { format!("Auto volume  {:+.1} dB", self.agc_db) } else { "Auto volume".to_string() };
         text(p, Pos2::new(rect.right() - PAD - 52.0, rect.top() + 23.0), Align2::RIGHT_CENTER, &agc_label, 12.5, if agc { TEXT } else { MUTED });
 
-        let labels = ["Graves", "Bas-médiums", "Médiums", "Présence", "Aigus", "Limiteur"];
+        let labels = ["Bass", "Low mids", "Mids", "Presence", "Treble", "Limiter"];
         let area = Rect::from_min_max(rect.left_top() + Vec2::new(PAD, 50.0), rect.right_bottom() - Vec2::new(PAD, 12.0));
         let col_gap = 28.0;
         let col_w = (area.width() - col_gap) / 2.0;
@@ -1412,7 +1429,7 @@ impl<'a> RadioApp<'a> {
 
     fn draw_accent_picker(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Couleur").color(MUTED));
+            ui.label(egui::RichText::new("Color").color(MUTED));
             ui.add_space(8.0);
             for (i, (name, color)) in ACCENTS.iter().enumerate() {
                 let (rect, response) = alloc(ui, Vec2::splat(26.0), Id::NULL.with(("accent", i)), Sense::click());
@@ -1538,7 +1555,7 @@ impl<'a> RadioApp<'a> {
         let now = self.now_playing();
         let (title, artist) = match &now {
             Some((t, a, _)) => (t.clone(), a.clone()),
-            None => ("radio fx".to_string(), if self.core.running() { "En direct".to_string() } else { "Arrêté".to_string() }),
+            None => ("radio fx".to_string(), if self.core.running() { "Live".to_string() } else { "Stopped".to_string() }),
         };
         let p = ui.painter();
         text_ellipsis(p, Pos2::new(tx, inner.top() + 4.0), &title, 13.5, TEXT, tw);
@@ -1598,10 +1615,10 @@ impl<'a> RadioApp<'a> {
             }
         }
         right.add_space(6.0);
-        if window_button(&mut right, WinButton::Expand).on_hover_text("Mode complet").clicked() {
+        if window_button(&mut right, WinButton::Expand).on_hover_text("Full mode").clicked() {
             self.core.mini = false;
         }
-        if window_button(&mut right, WinButton::Close).on_hover_text("Fermer").clicked() {
+        if window_button(&mut right, WinButton::Close).on_hover_text("Close").clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -1636,7 +1653,7 @@ impl eframe::App for RadioApp<'_> {
                     self.core.quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Err(e) => self.core.status = format!("Relance impossible : {e}"),
+                Err(e) => self.core.status = format!("Can't restart: {e}"),
             }
         }
         self.core.tick();

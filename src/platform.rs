@@ -92,9 +92,9 @@ mod windows_impl {
 
     impl Platform {
         pub fn new(radio_on: bool) -> Result<Self, String> {
-            let open = MenuItem::new("Ouvrir Radio FX", true, None);
-            let radio_item = CheckMenuItem::new("Son radio", true, radio_on, None);
-            let quit = MenuItem::new("Quitter", true, None);
+            let open = MenuItem::new("Open Radio FX", true, None);
+            let radio_item = CheckMenuItem::new("Radio sound", true, radio_on, None);
+            let quit = MenuItem::new("Quit", true, None);
             let menu = Menu::with_items(&[&open, &radio_item, &PredefinedMenuItem::separator(), &quit])
                 .map_err(|e| e.to_string())?;
 
@@ -322,6 +322,6 @@ mod fallback {
     }
 
     pub fn set_autostart(_on: bool) -> Result<(), String> {
-        Err("Disponible uniquement sur Windows.".into())
+        Err("Windows only.".into())
     }
 }

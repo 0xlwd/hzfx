@@ -50,7 +50,7 @@ impl Updater {
         #[cfg(not(windows))]
         {
             *state.lock().unwrap_or_else(|e| e.into_inner()) =
-                UpdateState::Unavailable("Disponible uniquement sur Windows.".into());
+                UpdateState::Unavailable("Windows only.".into());
         }
         Self { state }
     }
@@ -71,7 +71,7 @@ impl Updater {
                 Err(e) => UpdateState::Failed(e),
             };
             #[cfg(not(windows))]
-            let result = UpdateState::Failed(format!("Non pris en charge ({url})."));
+            let result = UpdateState::Failed(format!("Not supported ({url})."));
             *s.lock().unwrap_or_else(|e| e.into_inner()) = result;
         });
     }
@@ -90,16 +90,16 @@ impl Updater {
 /// Depuis le JSON de la release : (commit noté dans la description, lien de l'exe).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_release(json: &str) -> Result<(String, String), &'static str> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "Réponse illisible.")?;
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "Unreadable response.")?;
     let commit = v["body"]
         .as_str()
         .and_then(|b| b.trim().strip_prefix("commit: "))
-        .ok_or("Release sans numéro de commit.")?;
+        .ok_or("Release has no commit number.")?;
     let url = v["assets"]
         .as_array()
         .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("radio-fx.exe")))
         .and_then(|a| a["browser_download_url"].as_str())
-        .ok_or("Release sans exe Windows.")?;
+        .ok_or("Release has no Windows exe.")?;
     Ok((commit.trim().to_string(), url.to_string()))
 }
 
@@ -120,7 +120,7 @@ mod imp {
             .args(args)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .map_err(|e| format!("curl introuvable : {e}"))?;
+            .map_err(|e| format!("curl not found: {e}"))?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
@@ -130,12 +130,12 @@ mod imp {
 
     pub fn check() -> UpdateState {
         if COMMIT == "dev" {
-            return UpdateState::Unavailable("Version de développement.".into());
+            return UpdateState::Unavailable("Development build.".into());
         }
         let json = match curl(&[API]) {
             Ok(body) => String::from_utf8_lossy(&body).into_owned(),
             Err(e) if e.contains("404") => {
-                return UpdateState::Unavailable("Release introuvable (dépôt privé ?).".into())
+                return UpdateState::Unavailable("Release not found (private repo?).".into())
             }
             Err(e) => return UpdateState::Unavailable(e),
         };
@@ -163,15 +163,15 @@ mod imp {
         curl(&["-o", &target, url])?;
         let size = std::fs::metadata(&download).map_err(|e| e.to_string())?.len();
         if size < 1_000_000 {
-            return Err("Fichier téléchargé incomplet.".into());
+            return Err("Downloaded file is incomplete.".into());
         }
         // Windows interdit d'écraser un exe en cours, mais autorise de le renommer.
         let old = old_path(&exe);
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(&exe, &old).map_err(|e| format!("Renommage impossible : {e}"))?;
+        std::fs::rename(&exe, &old).map_err(|e| format!("Can't rename: {e}"))?;
         if let Err(e) = std::fs::copy(&download, &exe) {
             let _ = std::fs::rename(&old, &exe);
-            return Err(format!("Copie impossible : {e}"));
+            return Err(format!("Can't copy: {e}"));
         }
         let _ = std::fs::remove_file(&download);
         Ok(())

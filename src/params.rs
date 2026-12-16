@@ -197,13 +197,13 @@ const fn tone(drive_db: f32, bass_db: f32, treble_db: f32, compression: f32, cli
 }
 
 pub const PRESETS: [Preset; 4] = [
-    Preset { name: "Doux", tone: tone(-2.0, 2.0, 1.5, 0.35, 0.15, 1.05, 0.1, 0.15) },
+    Preset { name: "Soft", tone: tone(-2.0, 2.0, 1.5, 0.35, 0.15, 1.05, 0.1, 0.15) },
     Preset { name: "Pop FM", tone: tone(0.0, 4.0, 3.0, 0.6, 0.4, 1.15, 0.25, 0.35) },
-    Preset { name: "Urbain", tone: tone(3.0, 7.0, 3.5, 0.8, 0.65, 1.25, 0.55, 0.3) },
+    Preset { name: "Urban", tone: tone(3.0, 7.0, 3.5, 0.8, 0.65, 1.25, 0.55, 0.3) },
     // Nuit : tout est ramené au même niveau, pour tout entendre à faible volume
     // (dialogues compris) sans pics qui réveillent. Graves raisonnables, stéréo
     // un peu resserrée pour un son plus « proche ».
-    Preset { name: "Nuit", tone: tone(4.0, 2.0, 2.5, 1.0, 0.35, 0.9, 0.35, 0.25) },
+    Preset { name: "Night", tone: tone(4.0, 2.0, 2.5, 1.0, 0.35, 0.9, 0.35, 0.25) },
 ];
 
 /// Index du preset utilisé au premier lancement.
