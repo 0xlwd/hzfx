@@ -64,6 +64,7 @@ fn main() {
 
         // Fenêtre fermée : la fenêtre et son contexte graphique sont libérés,
         // seul le moteur audio continue de tourner.
+        platform::trim_memory();
         let Some(event) = core.platform.as_ref().map(|p| p.wait()) else { break };
         match event {
             PlatformEvent::Show => show = true,

@@ -30,9 +30,10 @@ mod windows_impl {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-        INFINITE,
+        CreateEventW, CreateMutexW, GetCurrentProcess, OpenEventW, SetEvent, WaitForSingleObject,
+        EVENT_MODIFY_STATE, INFINITE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
@@ -185,6 +186,15 @@ mod windows_impl {
         }
     }
 
+    /// Rend à Windows la mémoire que le processus n'utilise plus (pages du rendu
+    /// graphique, polices…). Les pages encore utiles reviennent d'elles-mêmes.
+    pub fn trim_memory() {
+        // SAFETY : GetCurrentProcess renvoie un pseudo-handle toujours valide.
+        unsafe {
+            K32EmptyWorkingSet(GetCurrentProcess());
+        }
+    }
+
     fn run_key(write: bool) -> std::io::Result<RegKey> {
         let flags = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, flags)
@@ -235,6 +245,8 @@ mod fallback {
             PlatformEvent::Quit
         }
     }
+
+    pub fn trim_memory() {}
 
     pub fn autostart_enabled() -> bool {
         false
