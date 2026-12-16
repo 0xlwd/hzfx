@@ -259,6 +259,29 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     response
 }
 
+/// Bouton de barre de titre (réduire / fermer), dessiné à la main.
+fn window_button(ui: &mut egui::Ui, close: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let p = ui.painter_at(rect);
+    let fill = if close { HOT } else { TRACK };
+    p.rect_filled(rect, CornerRadius::same(8), fill.gamma_multiply(hover));
+    let ink = mix(MUTED, if close { Color32::WHITE } else { TEXT }, hover);
+    let c = rect.center();
+    let stroke = Stroke::new(1.6, ink);
+    if close {
+        let d = 4.5;
+        p.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+        p.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+    } else {
+        p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], stroke);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
 // --- Potard en anneau --------------------------------------------------------------
 
 struct KnobSpec {
@@ -453,7 +476,12 @@ impl<'a> RadioApp<'a> {
     // --- Sections ---------------------------------------------------------------
 
     fn draw_header(&mut self, ui: &mut egui::Ui) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
+        // Toute la barre sert à déplacer la fenêtre (les boutons dessinés ensuite
+        // passent devant et gardent leurs clics).
+        let (rect, drag) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click_and_drag());
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         let p = ui.painter();
 
         // Logo : petite forme d'onde qui danse avec le spectre.
@@ -496,12 +524,13 @@ impl<'a> RadioApp<'a> {
         p.circle_filled(dot, 4.0, color);
         p.galley(pill.left_center() + Vec2::new(26.0, -galley.size().y / 2.0), galley, TEXT);
 
-        // Bouton marche / arrêt à droite.
+        // À droite : marche / arrêt, puis réduire et fermer.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 40.0, rect.top()), rect.right_bottom()))
+                .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 120.0, rect.top()), rect.right_bottom()))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        right.spacing_mut().item_spacing.x = 6.0;
         let level = self.output_level();
         if power_button(&mut right, running, level)
             .on_hover_text(if running { "Arrêter" } else { "Démarrer" })
@@ -512,6 +541,18 @@ impl<'a> RadioApp<'a> {
             } else {
                 self.core.start();
             }
+        }
+        right.add_space(8.0);
+        if window_button(&mut right, false).on_hover_text("Réduire").clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        let close_hint = if platform::SUPPORTS_TRAY && self.core.platform.is_some() {
+            "Fermer (Radio FX reste actif dans la zone de notification)"
+        } else {
+            "Fermer"
+        };
+        if window_button(&mut right, true).on_hover_text(close_hint).clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -746,6 +787,10 @@ impl<'a> RadioApp<'a> {
 }
 
 impl eframe::App for RadioApp<'_> {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let dt = ui.input(|i| i.stable_dt).min(0.1);
@@ -759,20 +804,28 @@ impl eframe::App for RadioApp<'_> {
         ctx.request_repaint_after(Duration::from_millis(if live { 16 } else { 33 }));
 
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, CornerRadius::ZERO, BG);
+        let window_radius = CornerRadius::same(12);
+        ui.painter().rect_filled(full, window_radius, BG);
+        ui.painter().rect_stroke(full, window_radius, Stroke::new(1.0, CARD_BORDER), StrokeKind::Inside);
+
+        // En-tête fixe : il sert aussi de barre de titre, il ne doit pas défiler.
+        let header_opacity = self.reveal(0);
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 14, top: 12, bottom: 0 }).show(ui, |ui| {
+            ui.multiply_opacity(header_opacity);
+            self.draw_header(ui);
+        });
 
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(20.0).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 8, bottom: 20 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
-                let sections: [fn(&mut Self, &mut egui::Ui, f32); 5] = [
-                    |a, ui, _| a.draw_header(ui),
+                let sections: [fn(&mut Self, &mut egui::Ui, f32); 4] = [
                     |a, ui, _| a.draw_monitor(ui),
                     |a, ui, dt| a.draw_knobs(ui, dt),
                     |a, ui, _| a.draw_dynamics(ui),
                     |a, ui, _| a.draw_settings(ui),
                 ];
                 for (i, section) in sections.iter().enumerate() {
-                    let opacity = self.reveal(i);
+                    let opacity = self.reveal(i + 1);
                     ui.scope(|ui| {
                         ui.multiply_opacity(opacity);
                         section(self, ui, dt);
@@ -780,5 +833,25 @@ impl eframe::App for RadioApp<'_> {
                 }
             });
         });
+
+        // Redimensionnement : bord du bas et coin bas-droit (plus de bordure système).
+        let grip = Rect::from_min_max(full.right_bottom() - Vec2::splat(18.0), full.right_bottom());
+        let bottom = Rect::from_min_max(Pos2::new(full.left() + 12.0, full.bottom() - 5.0), Pos2::new(grip.left(), full.bottom()));
+        for (zone, dir, cursor, name) in [
+            (grip, egui::ResizeDirection::SouthEast, egui::CursorIcon::ResizeSouthEast, "resize_se"),
+            (bottom, egui::ResizeDirection::South, egui::CursorIcon::ResizeVertical, "resize_s"),
+        ] {
+            let r = ui.interact(zone, Id::NULL.with(name), Sense::drag());
+            if r.hovered() || r.dragged() {
+                ctx.set_cursor_icon(cursor);
+            }
+            if r.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
+        // Trois points discrets dans le coin.
+        for (dx, dy) in [(6.0, 12.0), (12.0, 6.0), (12.0, 12.0)] {
+            ui.painter().circle_filled(grip.left_top() + Vec2::new(dx - 3.0, dy - 3.0), 1.2, MUTED.gamma_multiply(0.6));
+        }
     }
 }

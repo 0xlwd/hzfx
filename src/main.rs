@@ -22,7 +22,10 @@ fn native_options() -> eframe::NativeOptions {
             .with_title("Radio FX")
             .with_icon(Arc::new(eframe::egui::IconData { rgba, width: size, height: size }))
             .with_inner_size([720.0, 800.0])
-            .with_min_inner_size([720.0, 480.0]),
+            .with_min_inner_size([720.0, 480.0])
+            // Barre de titre dessinée par l'app ; fond transparent pour les coins arrondis.
+            .with_decorations(false)
+            .with_transparent(true),
         ..Default::default()
     }
 }
