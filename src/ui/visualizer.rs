@@ -66,7 +66,7 @@ impl RadioApp<'_> {
         let line = self.core.media.with(|np| np.map(|n| (n.version, n.position_now()))).and_then(|(v, pos)| {
             match self.core.media.lyrics_for(v) {
                 LyricsState::Found(l) => match &*l {
-                    Lyrics::Synced(lines) => Lyrics::current_line(lines, pos).map(|i| lines[i].1.clone()),
+                    Lyrics::Synced(lines) => Lyrics::current_line(lines, pos).map(|i| lines[i].text.clone()),
                     Lyrics::Plain(_) => None,
                 },
                 _ => None,

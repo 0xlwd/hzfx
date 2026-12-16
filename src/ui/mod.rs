@@ -281,10 +281,27 @@ fn spectrum_bars(p: &egui::Painter, area: Rect, levels: &[f32], holds: &[f32], c
 
 // --- Widgets ------------------------------------------------------------------------
 
+/// Réserve la place d'un contrôle et lui donne un identifiant **fixe**.
+///
+/// egui numérote sinon les contrôles dans l'ordre où ils sont dessinés. Si un
+/// élément au-dessus apparaît ou disparaît entre l'appui et le relâchement du
+/// bouton (morceau en cours, bouton de mise à jour…), le numéro change et le clic
+/// est perdu. Avec un identifiant fixe, ça n'arrive plus.
+fn alloc(ui: &mut egui::Ui, size: Vec2, id: Id, sense: Sense) -> (Rect, egui::Response) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let response = ui.interact(rect, id, sense);
+    (rect, response)
+}
+
+/// Un clic, même si la souris a un peu bougé ou si le bouton a été tenu longtemps.
+fn activated(r: &egui::Response) -> bool {
+    r.clicked() || (r.drag_stopped() && r.contains_pointer())
+}
+
 /// Sélecteur à plusieurs positions avec curseur glissant.
 /// `selected` = None : aucun choix actif (le curseur s'efface).
 fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
     let p = ui.painter_at(rect);
     let n = labels.len() as f32;
@@ -311,7 +328,7 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
     if response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if response.clicked() {
+    if activated(&response) {
         let x = response.interact_pointer_pos()?.x;
         return Some((((x - rect.left()) / seg_w) as usize).min(labels.len() - 1));
     }
@@ -319,8 +336,16 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
 }
 
 /// Bouton en forme de pilule, avec transition de couleur au survol.
+/// Son identifiant vient du libellé (utiliser `pill_button_id` s'il se répète).
 fn pill_button(ui: &mut egui::Ui, label: &str, width: f32, highlight: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    pill_button_id(ui, Id::NULL.with(("pill", label)), label, width, highlight)
+}
+
+fn pill_button_id(ui: &mut egui::Ui, id: Id, label: &str, width: f32, highlight: bool) -> egui::Response {
+    let (rect, mut response) = alloc(ui, Vec2::new(width, 32.0), id, Sense::click_and_drag());
+    if activated(&response) && !response.clicked() {
+        response.flags.insert(egui::response::Flags::CLICKED);
+    }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.15);
     let press = if response.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     let p = ui.painter_at(rect);
@@ -337,11 +362,12 @@ fn pill_button(ui: &mut egui::Ui, label: &str, width: f32, highlight: bool) -> e
     response
 }
 
-/// Interrupteur animé. Renvoie true s'il a été basculé.
-fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
+/// Interrupteur animé, d'identifiant `key`. Renvoie true s'il a été basculé.
+fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
     let size = Vec2::new(40.0, 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if response.clicked() {
+    let (rect, response) = alloc(ui, size, Id::NULL.with(("toggle", key)), Sense::click_and_drag());
+    let clicked = activated(&response);
+    if clicked {
         *on = !*on;
     }
     let t = ease_out_cubic(ui.ctx().animate_bool_with_time(response.id, *on, 0.18));
@@ -352,12 +378,15 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response.clicked()
+    clicked
 }
 
 /// Bouton marche / arrêt rond, avec un halo qui pulse au niveau de sortie.
 fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+    let (rect, mut response) = alloc(ui, Vec2::splat(40.0), Id::NULL.with("power"), Sense::click_and_drag());
+    if activated(&response) && !response.clicked() {
+        response.flags.insert(egui::response::Flags::CLICKED);
+    }
     let ctx = ui.ctx().clone();
     let t = ease_out_cubic(ctx.animate_bool_with_time(response.id, on, 0.3));
     let hover = ctx.animate_bool_with_time(response.id.with("h"), response.hovered(), 0.15);
@@ -391,7 +420,14 @@ enum WinButton {
 
 /// Bouton de barre de titre, dessiné à la main.
 fn window_button(ui: &mut egui::Ui, kind: WinButton) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    window_button_id(ui, Id::NULL.with(("winbtn", kind as u8)), kind)
+}
+
+fn window_button_id(ui: &mut egui::Ui, id: Id, kind: WinButton) -> egui::Response {
+    let (rect, mut response) = alloc(ui, Vec2::splat(30.0), id, Sense::click_and_drag());
+    if activated(&response) && !response.clicked() {
+        response.flags.insert(egui::response::Flags::CLICKED);
+    }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
     let p = ui.painter_at(rect);
     let close = kind == WinButton::Close;
@@ -444,7 +480,16 @@ fn window_button(ui: &mut egui::Ui, kind: WinButton) -> egui::Response {
 
 /// Bouton rond de lecture (précédent / lecture-pause / suivant).
 fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let key = match cmd {
+        MediaCommand::PlayPause => 0,
+        MediaCommand::Next => 1,
+        MediaCommand::Previous => 2,
+        MediaCommand::Seek(_) => 3,
+    };
+    let (rect, mut response) = alloc(ui, Vec2::splat(size), Id::NULL.with(("media", key, size as u32)), Sense::click_and_drag());
+    if activated(&response) && !response.clicked() {
+        response.flags.insert(egui::response::Flags::CLICKED);
+    }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
     let p = ui.painter_at(rect.expand(2.0));
     let c = rect.center();
@@ -466,6 +511,7 @@ fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) 
         MediaCommand::PlayPause => {
             p.add(tri(vec![c + Vec2::new(-3.5, -6.0) * s, c + Vec2::new(6.0, 0.0) * s, c + Vec2::new(-3.5, 6.0) * s]));
         }
+        MediaCommand::Seek(_) => {}
         MediaCommand::Next | MediaCommand::Previous => {
             let dir = if cmd == MediaCommand::Next { 1.0 } else { -1.0 };
             p.add(tri(vec![c + Vec2::new(-4.0 * dir, -5.0) * s, c + Vec2::new(3.0 * dir, 0.0) * s, c + Vec2::new(-4.0 * dir, 5.0) * s]));
@@ -476,6 +522,58 @@ fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+fn format_time(seconds: f32) -> String {
+    let s = seconds.max(0.0) as u32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Barre de progression du morceau. Clic ou glisser pour avancer : renvoie la
+/// position demandée (secondes) au relâchement.
+fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, preview: &mut Option<f32>) -> Option<f32> {
+    let (_, response) = alloc(ui, rect.size(), Id::NULL.with("progress"), Sense::click_and_drag());
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.dragged(), 0.12);
+    let p = ui.painter_at(rect.expand(8.0));
+    let frac_at = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+
+    if response.dragged() || response.is_pointer_button_down_on() {
+        if let Some(ptr) = response.interact_pointer_pos() {
+            *preview = Some(frac_at(ptr.x) * duration);
+        }
+    }
+    let mut seek = None;
+    if response.drag_stopped() || response.clicked() {
+        seek = response.interact_pointer_pos().map(|ptr| frac_at(ptr.x) * duration).or(*preview);
+        *preview = None;
+    }
+
+    let shown = preview.unwrap_or(position);
+    let frac = if duration > 0.0 { (shown / duration).clamp(0.0, 1.0) } else { 0.0 };
+    let h = 4.0 + 2.0 * hover;
+    let bar = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), h));
+    hbar(&p, bar, 0.0, TRACK);
+    if frac > 0.0 {
+        let fill = Rect::from_min_size(bar.min, Vec2::new((bar.width() * frac).max(h), h));
+        p.rect_filled(fill, CornerRadius::same((h / 2.0) as u8), mix(TEXT, accent(), 0.5 + 0.5 * hover));
+    }
+    if hover > 0.0 {
+        let x = bar.left() + bar.width() * frac;
+        p.circle_filled(Pos2::new(x, bar.center().y), 5.0 * hover, TEXT);
+        if let Some(ptr) = response.hover_pos() {
+            let t = format_time(frac_at(ptr.x) * duration);
+            let galley = p.layout_no_wrap(t, FontId::monospace(10.5), TEXT);
+            let size = galley.size() + Vec2::new(10.0, 4.0);
+            let bubble = Rect::from_min_size(Pos2::new(ptr.x - size.x / 2.0, rect.top() - size.y - 4.0), size);
+            let bubble_p = ui.painter();
+            bubble_p.rect_filled(bubble, CornerRadius::same(5), SURFACE);
+            bubble_p.galley(bubble.min + Vec2::new(5.0, 2.0), galley, TEXT);
+        }
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    seek
 }
 
 // --- Potard en anneau --------------------------------------------------------------
@@ -513,7 +611,7 @@ const KNOB_SIZE: Vec2 = Vec2::new(84.0, 112.0);
 /// Glisser verticalement pour régler, Maj pour le réglage fin, double-clic pour
 /// revenir à la valeur du preset. `shown` est la valeur affichée (animée).
 fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec: &KnobSpec, dt: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(KNOB_SIZE, Sense::click_and_drag());
+    let (rect, response) = alloc(ui, KNOB_SIZE, Id::NULL.with(("knob", spec.label)), Sense::click_and_drag());
     let ctx = ui.ctx().clone();
     let mut changed = false;
     if response.dragged() {
@@ -588,6 +686,7 @@ struct ArtTexture {
     version: u64,
     texture: TextureHandle,
     dominant: Color32,
+    palette: [Color32; 3],
 }
 
 pub struct RadioApp<'a> {
@@ -607,10 +706,21 @@ pub struct RadioApp<'a> {
     art: Option<ArtTexture>,
     /// Couleur du halo : celle de la pochette si possible, sinon l'accent.
     halo: Color32,
+    /// Couleurs du fond animé (animées vers la palette de la pochette).
+    bg_palette: [Color32; 3],
+    /// Position affichée pendant qu'on fait glisser la barre de progression.
+    seek_preview: Option<f32>,
+    /// Dernière position demandée : affichée jusqu'à ce que le lecteur suive.
+    pending_seek: Option<(f32, f32)>,
+    /// Test à l'aveugle en cours.
+    blind: Option<panel::BlindTest>,
     /// Disposition effectivement appliquée à la fenêtre.
     applied_mode: Option<WindowMode>,
     /// Réglage du fond flou effectivement appliqué.
     applied_blur: Option<bool>,
+    /// Hauteur de la fenêtre en mode complet, pour la retrouver après le
+    /// visualiseur (plein écran) ou le mode compact.
+    normal_height: f32,
     /// Bas de la dernière carte de la colonne principale (pour aligner le panneau).
     main_bottom: f32,
     /// Ouverture animée du panneau latéral (0 à 1).
@@ -648,6 +758,11 @@ impl<'a> RadioApp<'a> {
                 version: u64::MAX,
                 texture: cc.egui_ctx.load_texture("art", image, egui::TextureOptions::LINEAR),
                 dominant: Color32::from_rgb(0xd8, 0x4a, 0xc8),
+                palette: [
+                    Color32::from_rgb(0x4a, 0x3a, 0xe0),
+                    Color32::from_rgb(0xff, 0x5a, 0x9a),
+                    Color32::from_rgb(0xc0, 0x40, 0xd0),
+                ],
             }
         });
         Self {
@@ -663,8 +778,13 @@ impl<'a> RadioApp<'a> {
             knob_shown,
             art,
             halo: accent(),
+            bg_palette: [accent(); 3],
+            seek_preview: None,
+            pending_seek: None,
+            blind: None,
             applied_mode: None,
             applied_blur: None,
+            normal_height: FULL_SIZE.y,
             main_bottom: 0.0,
             panel_t: 0.0,
             new_preset_name: String::new(),
@@ -737,6 +857,7 @@ impl<'a> RadioApp<'a> {
                         egui::TextureOptions::LINEAR,
                     ),
                     dominant: Color32::from_rgb(a.dominant[0], a.dominant[1], a.dominant[2]),
+                    palette: a.palette.map(|[r, g, b]| Color32::from_rgb(r, g, b)),
                 });
             }
         }
@@ -744,6 +865,28 @@ impl<'a> RadioApp<'a> {
         set_accent_now(approach_color(accent(), target_accent, 10.0, dt));
         let target_halo = self.art.as_ref().map_or(accent(), |a| a.dominant);
         self.halo = approach_color(self.halo, target_halo, 3.0, dt);
+        let target_palette = self.art.as_ref().map_or([accent(); 3], |a| a.palette);
+        for (c, t) in self.bg_palette.iter_mut().zip(target_palette) {
+            *c = approach_color(*c, t, 1.5, dt);
+        }
+    }
+
+    /// Position et durée du morceau, en tenant compte d'une demande de saut récente.
+    fn timeline(&mut self) -> (f32, Option<f32>) {
+        if self.demo {
+            return (self.time % 210.0 + 37.0, Some(247.0));
+        }
+        let (position, duration) = self.core.media.with(|np| np.map_or((0.0, None), |n| (n.position_now(), n.duration_s)));
+        if let Some((target, at)) = self.pending_seek {
+            let elapsed = self.time - at;
+            // Le lecteur a suivi, ou on a assez attendu.
+            if (position - (target + elapsed)).abs() < 2.0 || elapsed > 2.5 {
+                self.pending_seek = None;
+            } else {
+                return (target + elapsed, duration);
+            }
+        }
+        (position, duration)
     }
 
     fn now_playing(&self) -> Option<(String, String, bool)> {
@@ -761,7 +904,10 @@ impl<'a> RadioApp<'a> {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
-                PlatformEvent::ToggleRadio => self.core.toggle_radio(),
+                PlatformEvent::ToggleRadio => {
+                    self.stop_blind_test();
+                    self.core.toggle_radio();
+                }
                 PlatformEvent::Quit => {
                     self.core.quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -786,13 +932,19 @@ impl<'a> RadioApp<'a> {
     fn apply_window_mode(&mut self, ctx: &egui::Context) {
         let mode = self.wanted_mode();
         let previous = self.applied_mode;
+        // En mode complet, on retient la hauteur choisie par l'utilisateur.
+        if matches!(previous, Some(WindowMode::Full | WindowMode::Panel)) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if let Some(h) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height())) {
+                if !fullscreen && h >= MIN_H {
+                    self.normal_height = h;
+                }
+            }
+        }
         if previous == Some(mode) {
             return;
         }
-        let height = ctx
-            .input(|i| i.viewport().inner_rect.map(|r| r.height()))
-            .filter(|h| *h >= MIN_H)
-            .unwrap_or(FULL_SIZE.y);
+        let height = self.normal_height;
         let cmd = |c| ctx.send_viewport_cmd(c);
         if previous == Some(WindowMode::Visualizer) {
             cmd(egui::ViewportCommand::Fullscreen(false));
@@ -830,13 +982,34 @@ impl<'a> RadioApp<'a> {
     }
 
     fn radio_anim(&self, ctx: &egui::Context) -> f32 {
-        ease_out_cubic(ctx.animate_bool_with_time(Id::NULL.with("radio_anim"), self.core.settings.radio_on, 0.35))
+        // Pendant le test à l'aveugle, les couleurs ne doivent rien trahir.
+        let on = self.core.settings.radio_on || self.blind.is_some();
+        ease_out_cubic(ctx.animate_bool_with_time(Id::NULL.with("radio_anim"), on, 0.35))
     }
 
     fn set_radio(&mut self, on: bool) {
         let mut s = self.core.settings;
         s.radio_on = on;
         self.core.set_settings(s);
+    }
+
+    /// Fond animé : trois grandes taches de couleur (palette de la pochette) qui
+    /// dérivent lentement et respirent avec les graves.
+    fn draw_ambient(&self, ui: &egui::Ui, rect: Rect) {
+        let p = ui.painter().with_clip_rect(rect.shrink(1.0));
+        let t = self.time;
+        let has_art = self.art.is_some();
+        let strength = if has_art { 0.55 + 0.5 * self.bass_energy } else { 0.18 };
+        let size = rect.width().max(rect.height());
+        for (k, color) in self.bg_palette.iter().enumerate() {
+            let k = k as f32;
+            let pos = rect.center()
+                + Vec2::new(
+                    (t * 0.05 * (k + 1.0) + k * 2.1).sin() * rect.width() * 0.38,
+                    (t * 0.037 * (k + 1.5) + k * 1.3).cos() * rect.height() * 0.38,
+                );
+            glow(&p, pos, size * (0.45 + 0.08 * k), *color, strength);
+        }
     }
 
     /// Pochette arrondie (ou logo de repli) dans `rect`.
@@ -887,6 +1060,7 @@ impl<'a> RadioApp<'a> {
         // Pastille d'état.
         let running = self.core.running();
         let (label, color) = match (&self.core.engine, self.core.settings.radio_on) {
+            _ if self.blind.is_some() => ("Test à l'aveugle".to_string(), accent()),
             (None, _) => ("Arrêté".to_string(), MUTED),
             (Some(e), true) if e.in_rate != e.out_rate => (
                 format!("En direct · {:.1} → {:.1} kHz", e.in_rate as f32 / 1000.0, e.out_rate as f32 / 1000.0),
@@ -987,9 +1161,20 @@ impl<'a> RadioApp<'a> {
                 .max_rect(Rect::from_min_size(inner.min, Vec2::new(left_w, 40.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
-        let current = Some(self.core.settings.radio_on as usize);
-        if let Some(i) = segmented(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &["Original", "Radio"], current) {
-            self.set_radio(i == 1);
+        if let Some(test) = &self.blind {
+            // Pendant le test : A / B, synchronisé avec l'onglet Test.
+            let listening = test.listening;
+            if let Some(i) = segmented(&mut child, Id::NULL.with("mode_blind"), Vec2::new(left_w, 40.0), &["A", "B"], Some(listening)) {
+                if let Some(t) = &mut self.blind {
+                    t.listening = i;
+                }
+                self.apply_blind();
+            }
+        } else {
+            let current = Some(self.core.settings.radio_on as usize);
+            if let Some(i) = segmented(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &["Original", "Radio"], current) {
+                self.set_radio(i == 1);
+            }
         }
 
         // Morceau en cours, ou message d'état.
@@ -1004,8 +1189,20 @@ impl<'a> RadioApp<'a> {
             let tx = art_rect.right() + 12.0;
             let tw = block.right() - tx;
             let p = ui.painter();
-            text_ellipsis(p, Pos2::new(tx, block.top() + 6.0), &title, 14.0, TEXT, tw);
-            text_ellipsis(p, Pos2::new(tx, block.top() + 28.0), &artist, 12.0, MUTED, tw);
+            text_ellipsis(p, Pos2::new(tx, block.top() + 2.0), &title, 14.0, TEXT, tw);
+            text_ellipsis(p, Pos2::new(tx, block.top() + 22.0), &artist, 12.0, MUTED, tw);
+
+            // Progression : la position demandée reste affichée le temps que le lecteur suive.
+            let (position, duration) = self.timeline();
+            if let Some(duration) = duration {
+                let bar = Rect::from_min_size(Pos2::new(tx, block.top() + 44.0), Vec2::new(tw, 12.0));
+                if let Some(target) = progress_bar(ui, bar, position, duration, &mut self.seek_preview) {
+                    self.core.media.send(MediaCommand::Seek(target));
+                    self.pending_seek = Some((target, self.time));
+                }
+                let times = format!("{} / {}", format_time(self.seek_preview.unwrap_or(position)), format_time(duration));
+                mono(ui.painter(), Pos2::new(block.right(), block.top() + 81.0), Align2::RIGHT_CENTER, &times, 10.5, MUTED);
+            }
 
             let mut controls = ui.new_child(
                 egui::UiBuilder::new()
@@ -1034,7 +1231,7 @@ impl<'a> RadioApp<'a> {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let mut matched = self.core.settings.match_loudness;
-        if toggle(&mut toggle_ui, &mut matched) {
+        if toggle(&mut toggle_ui, "match_loudness", &mut matched) {
             let mut s = self.core.settings;
             s.match_loudness = matched;
             self.core.set_settings(s);
@@ -1138,7 +1335,7 @@ impl<'a> RadioApp<'a> {
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
         let mut agc = self.core.settings.agc;
-        if toggle(&mut corner, &mut agc) {
+        if toggle(&mut corner, "agc", &mut agc) {
             let mut s = self.core.settings;
             s.agc = agc;
             self.core.set_settings(s);
@@ -1168,7 +1365,7 @@ impl<'a> RadioApp<'a> {
             ui.label(egui::RichText::new("Couleur").color(MUTED));
             ui.add_space(8.0);
             for (i, (name, color)) in ACCENTS.iter().enumerate() {
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                let (rect, response) = alloc(ui, Vec2::splat(26.0), Id::NULL.with(("accent", i)), Sense::click());
                 let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
                 let selected = ui.ctx().animate_bool_with_time(response.id.with("sel"), self.core.accent == i, 0.2);
                 let p = ui.painter_at(rect.expand(3.0));
@@ -1186,6 +1383,7 @@ impl<'a> RadioApp<'a> {
     fn draw_full(&mut self, ui: &mut egui::Ui, dt: f32) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
+        self.draw_ambient(ui, full);
 
         // En-tête fixe sur toute la largeur : il sert aussi de barre de titre.
         let header_opacity = self.reveal(0);
@@ -1267,6 +1465,7 @@ impl<'a> RadioApp<'a> {
     fn draw_mini(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
+        self.draw_ambient(ui, full);
         // Toute la barre sert à déplacer la fenêtre.
         let drag = ui.interact(full, Id::NULL.with("mini_drag"), Sense::click_and_drag());
         if drag.drag_started() {
@@ -1305,9 +1504,18 @@ impl<'a> RadioApp<'a> {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 4.0;
-        let current = Some(self.core.settings.radio_on as usize);
-        if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &["Orig.", "Radio"], current) {
-            self.set_radio(i == 1);
+        if let Some(listening) = self.blind.as_ref().map(|t| t.listening) {
+            if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini_blind"), Vec2::new(112.0, 28.0), &["A", "B"], Some(listening)) {
+                if let Some(t) = &mut self.blind {
+                    t.listening = i;
+                }
+                self.apply_blind();
+            }
+        } else {
+            let current = Some(self.core.settings.radio_on as usize);
+            if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &["Orig.", "Radio"], current) {
+                self.set_radio(i == 1);
+            }
         }
         right.add_space(6.0);
         if window_button(&mut right, WinButton::Expand).on_hover_text("Mode complet").clicked() {
@@ -1316,6 +1524,13 @@ impl<'a> RadioApp<'a> {
         if window_button(&mut right, WinButton::Close).on_hover_text("Fermer").clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+}
+
+/// Fermer la fenêtre pendant un test à l'aveugle remet les réglages d'avant.
+impl Drop for RadioApp<'_> {
+    fn drop(&mut self) {
+        self.stop_blind_test();
     }
 }
 
@@ -1344,7 +1559,7 @@ impl eframe::App for RadioApp<'_> {
                 Err(e) => self.core.status = format!("Relance impossible : {e}"),
             }
         }
-        self.core.check_engine();
+        self.core.tick();
         self.core.save_if_due();
         self.update_meters(dt);
         self.update_media(&ctx, dt);

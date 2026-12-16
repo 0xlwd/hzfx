@@ -71,6 +71,12 @@ Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en gli
 - Le bouton à **curseurs** dans l'en-tête élargit la fenêtre et ouvre un panneau à onglets : **Égaliseur**, **Casque**, **Presets** (tes presets perso), **Paroles** (synchronisées, via [LRCLIB](https://lrclib.net)) et **Réglages**.
 - Glisser un fichier de config Equalizer APO sur la fenêtre l'importe comme correction casque. Pense alors à désactiver Equalizer APO sur ce casque, sinon la correction s'applique deux fois.
 - Le bouton en coin du spectre ouvre le **visualiseur plein écran** (Échap pour quitter).
+- Sous le titre, la **barre de progression** permet d'avancer dans le morceau (clic ou glisser).
+- Le fond de la fenêtre reprend lentement les **couleurs de la pochette**.
+- Les **paroles** défilent en karaoké : la ligne en cours se colore au fil du chant (mot par mot quand LRCLIB a ce niveau de détail).
+- L'onglet **Test** lance un **test à l'aveugle** : 5 manches où A et B sont l'original et la radio dans un ordre au hasard, à volume égal.
+- Radio FX **suit la sortie par défaut** du système (casque → enceintes) et garde des **réglages séparés par sortie** : preset, égaliseur et correction casque. Les deux se désactivent dans **Réglages**.
+- Si un périphérique est débranché, Radio FX **se reconnecte tout seul** dès qu'il revient.
 
 - Le **morceau en cours** (titre, artiste, pochette) s'affiche avec des boutons précédent / lecture / suivant. Ces infos viennent de l'API média de Windows : pas besoin de l'API Spotify. Le halo du spectre prend la couleur de la pochette.
 - Le **mode compact** (bouton à côté de réduire) transforme la fenêtre en petite barre toujours au premier plan. Double-clic dessus pour revenir au mode complet.

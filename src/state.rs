@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::audio::{self, DeviceEntry, Engine};
-use crate::config::Config;
+use crate::config::{Config, OutputProfile};
 use crate::media::Media;
 use crate::params::{CustomPreset, FilterSet, Meters, Params, Settings};
 use crate::platform::{self, Platform};
@@ -37,6 +37,13 @@ pub struct Core {
     pub custom_presets: Vec<CustomPreset>,
     /// Fond transparent flou demandé (Windows).
     pub translucent: bool,
+    pub follow_default: bool,
+    pub per_output: bool,
+    profiles: Vec<OutputProfile>,
+    /// Prochaine tentative de reconnexion après la perte d'un périphérique.
+    reconnect_at: Option<Instant>,
+    last_default: Option<String>,
+    last_default_check: Instant,
     /// Demande de fermeture complète (et pas seulement de la fenêtre).
     pub quit: bool,
     /// Morceau en cours, lu en tâche de fond.
@@ -77,6 +84,12 @@ impl Core {
             import_notes: Vec::new(),
             custom_presets: saved.custom_presets.clone(),
             translucent: saved.translucent,
+            follow_default: saved.follow_default,
+            per_output: saved.per_output,
+            profiles: saved.profiles.clone(),
+            reconnect_at: None,
+            last_default: None,
+            last_default_check: Instant::now(),
             quit: false,
             media: Media::start(),
             updater: Updater::start(),
@@ -104,6 +117,9 @@ impl Core {
     }
 
     pub fn refresh_devices(&mut self) {
+        // Garde la sélection actuelle si elle existe encore, sinon la dernière sauvée.
+        let want_in = self.sel_in.map(|i| self.inputs[i].name.clone()).or(self.saved.input.clone());
+        let want_out = self.sel_out.map(|i| self.outputs[i].name.clone()).or(self.saved.output.clone());
         self.engine = None;
         self.inputs = audio::list_inputs();
         self.outputs = audio::list_outputs();
@@ -117,13 +133,13 @@ impl Core {
         };
 
         // D'abord les périphériques choisis la dernière fois, sinon on devine.
-        self.sel_in = find(&self.inputs, &self.saved.input)
+        self.sel_in = find(&self.inputs, &want_in)
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("cable output")))
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("blackhole")))
             .or_else(|| self.inputs.iter().position(|d| is_cable(&d.name)));
 
         let default_out = audio::default_output_name().filter(|n| !is_cable(n));
-        self.sel_out = find(&self.outputs, &self.saved.output)
+        self.sel_out = find(&self.outputs, &want_out)
             .or_else(|| find(&self.outputs, &default_out))
             .or_else(|| self.outputs.iter().position(|d| !is_cable(&d.name)));
 
@@ -161,14 +177,108 @@ impl Core {
 
     pub fn stop(&mut self) {
         self.engine = None;
+        self.reconnect_at = None;
     }
 
-    /// Arrête le moteur si un périphérique a disparu.
+    /// Arrête le moteur si un périphérique a disparu, et prévoit une reconnexion.
     pub fn check_engine(&mut self) {
         if self.engine.as_ref().is_some_and(|e| e.failed.load(Ordering::Relaxed)) {
             self.engine = None;
-            self.status = "Périphérique perdu. Relance avec le bouton marche.".into();
+            self.status = "Périphérique perdu : reconnexion en cours…".into();
+            self.reconnect_at = Some(Instant::now() + Duration::from_secs(2));
         }
+    }
+
+    /// À appeler régulièrement (UI ou zone de notification).
+    pub fn tick(&mut self) {
+        self.check_engine();
+        let now = Instant::now();
+        if self.reconnect_at.is_some_and(|at| now >= at) {
+            self.refresh_devices();
+            self.start();
+            self.reconnect_at = (!self.running()).then(|| now + Duration::from_secs(3));
+        }
+        if self.follow_default && now.duration_since(self.last_default_check) >= Duration::from_secs(2) {
+            self.last_default_check = now;
+            self.follow_default_output();
+        }
+    }
+
+    /// Si la sortie par défaut du système change (casque → enceintes…), on suit.
+    fn follow_default_output(&mut self) {
+        let Some(name) = audio::default_output_name() else { return };
+        let lower = name.to_lowercase();
+        if lower.contains("cable") || lower.contains("blackhole") || self.last_default.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let first = self.last_default.is_none();
+        self.last_default = Some(name.clone());
+        // Au démarrage, on garde la sortie choisie dans l'app.
+        if first || self.current_output_name().as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let mut index = self.outputs.iter().position(|d| d.name == name);
+        if index.is_none() {
+            self.outputs = audio::list_outputs();
+            index = self.outputs.iter().position(|d| d.name == name);
+        }
+        if let Some(i) = index {
+            self.switch_output(i);
+        }
+    }
+
+    pub fn current_output_name(&self) -> Option<String> {
+        self.sel_out.and_then(|i| self.outputs.get(i)).map(|d| d.name.clone())
+    }
+
+    /// Change de sortie ; avec les réglages par sortie, range ceux de l'ancienne
+    /// et reprend ceux de la nouvelle.
+    pub fn switch_output(&mut self, index: usize) {
+        if self.per_output {
+            self.store_profile();
+        }
+        self.sel_out = Some(index);
+        if self.per_output {
+            self.load_profile();
+        }
+        self.start();
+    }
+
+    fn store_profile(&mut self) {
+        let Some(output) = self.current_output_name() else { return };
+        let profile = OutputProfile {
+            output: output.clone(),
+            tone: self.settings.tone(),
+            user_eq: self.user_eq.clone(),
+            headphone: self.headphone.clone(),
+            headphone_source: self.headphone_source.clone(),
+        };
+        match self.profiles.iter_mut().find(|p| p.output == output) {
+            Some(p) => *p = profile,
+            None => self.profiles.push(profile),
+        }
+        self.mark_dirty();
+    }
+
+    fn load_profile(&mut self) {
+        let Some(output) = self.current_output_name() else { return };
+        if let Some(p) = self.profiles.iter().find(|p| p.output == output).cloned() {
+            let s = self.settings.with_tone(p.tone);
+            self.set_settings(s);
+            self.set_user_eq(p.user_eq);
+            self.set_headphone(p.headphone, p.headphone_source);
+        }
+    }
+
+    pub fn set_follow_default(&mut self, on: bool) {
+        self.follow_default = on;
+        self.last_default = None;
+        self.mark_dirty();
+    }
+
+    pub fn set_per_output(&mut self, on: bool) {
+        self.per_output = on;
+        self.mark_dirty();
     }
 
     pub fn set_settings(&mut self, s: Settings) {
@@ -271,6 +381,9 @@ impl Core {
             headphone_source: self.headphone_source.clone(),
             custom_presets: self.custom_presets.clone(),
             translucent: self.translucent,
+            follow_default: self.follow_default,
+            per_output: self.per_output,
+            profiles: self.profiles.clone(),
         }
     }
 

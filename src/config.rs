@@ -7,6 +7,54 @@ use std::path::PathBuf;
 
 use crate::params::{CustomPreset, EqBand, FilterKind, FilterSet, Settings, Tone};
 
+/// Réglages mémorisés pour une sortie audio (casque, enceintes…).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputProfile {
+    pub output: String,
+    pub tone: Tone,
+    pub user_eq: FilterSet,
+    pub headphone: FilterSet,
+    pub headphone_source: Option<String>,
+}
+
+impl OutputProfile {
+    fn to_line(&self) -> String {
+        format!(
+            "profile = {}|{}|{}|{}|{}|{}|{}|{}\n",
+            self.output.replace(['|', '\n'], " "),
+            self.tone.to_csv(),
+            self.user_eq.enabled,
+            bands_to_string(&self.user_eq.bands),
+            self.headphone.enabled,
+            self.headphone.preamp_db,
+            bands_to_string(&self.headphone.bands),
+            self.headphone_source.as_deref().unwrap_or(""),
+        )
+    }
+
+    fn from_value(value: &str) -> Option<Self> {
+        let f: Vec<&str> = value.split('|').collect();
+        let [output, tone, ueq_on, ueq, hp_on, hp_pre, hp, src] = f[..] else { return None };
+        let mut user_eq = FilterSet::default_user_eq();
+        user_eq.enabled = ueq_on.trim() == "true";
+        let bands = bands_from_string(ueq);
+        if !bands.is_empty() {
+            user_eq.bands = bands;
+        }
+        Some(Self {
+            output: output.trim().to_string(),
+            tone: Tone::from_csv(tone)?,
+            user_eq,
+            headphone: FilterSet {
+                enabled: hp_on.trim() == "true",
+                preamp_db: hp_pre.trim().parse().unwrap_or(0.0),
+                bands: bands_from_string(hp),
+            },
+            headphone_source: Some(src.trim().to_string()).filter(|s| !s.is_empty()),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub settings: Settings,
@@ -21,6 +69,11 @@ pub struct Config {
     pub custom_presets: Vec<CustomPreset>,
     /// Fond transparent flou (Windows).
     pub translucent: bool,
+    /// Suivre la sortie par défaut du système.
+    pub follow_default: bool,
+    /// Mémoriser des réglages différents pour chaque sortie.
+    pub per_output: bool,
+    pub profiles: Vec<OutputProfile>,
 }
 
 impl Default for Config {
@@ -35,6 +88,9 @@ impl Default for Config {
             headphone_source: None,
             custom_presets: Vec::new(),
             translucent: true,
+            follow_default: true,
+            per_output: true,
+            profiles: Vec::new(),
         }
     }
 }
@@ -133,6 +189,9 @@ impl Config {
                 "output" if !value.is_empty() => c.output = Some(value.to_string()),
                 "accent" => c.accent = value.parse().unwrap_or(0),
                 "translucent" => c.translucent = flag().unwrap_or(true),
+                "follow_default" => c.follow_default = flag().unwrap_or(true),
+                "per_output" => c.per_output = flag().unwrap_or(true),
+                "profile" => c.profiles.extend(OutputProfile::from_value(value)),
                 "agc_target_lufs" => s.agc_target_lufs = num().unwrap_or(s.agc_target_lufs).clamp(-24.0, -8.0),
                 "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
                 "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
@@ -181,9 +240,11 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "translucent = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "translucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
             self.translucent,
+            self.follow_default,
+            self.per_output,
             s.agc_target_lufs,
             s.match_loudness,
             self.user_eq.enabled,
@@ -197,6 +258,7 @@ impl Config {
             .iter()
             .map(|p| format!("preset = {}|{}\n", p.name.replace(['|', '\n'], " "), p.tone.to_csv()))
             .collect::<String>()
+            + &self.profiles.iter().map(OutputProfile::to_line).collect::<String>()
     }
 }
 
@@ -219,6 +281,14 @@ mod tests {
         };
         c.headphone_source = Some(r"C:\Program Files\EqualizerAPO\config\config.txt".into());
         c.custom_presets.push(CustomPreset { name: "Soirée".into(), tone: c.settings.tone() });
+        c.follow_default = false;
+        c.profiles.push(OutputProfile {
+            output: "Haut-parleurs (Realtek(R) Audio)".into(),
+            tone: c.settings.tone(),
+            user_eq: c.user_eq.clone(),
+            headphone: c.headphone.clone(),
+            headphone_source: c.headphone_source.clone(),
+        });
         assert_eq!(Config::parse(&c.serialize()), c);
     }
 

@@ -76,6 +76,8 @@ fn main() {
                 break;
             }
             core.save_now();
+            // Le visualiseur plein écran ne doit pas revenir à la réouverture.
+            core.visualizer = false;
             // Sans zone de notification, fermer la fenêtre quitte l'app.
             if core.quit || core.platform.is_none() {
                 break;
@@ -85,15 +87,17 @@ fn main() {
         // Fenêtre fermée : la fenêtre et son contexte graphique sont libérés,
         // seul le moteur audio continue de tourner.
         platform::trim_memory();
-        let Some(event) = core.platform.as_ref().map(|p| p.wait()) else { break };
+        let Some(platform) = core.platform.as_ref() else { break };
+        // Réveil au moins toutes les secondes : reconnexion audio, suivi de la sortie.
+        let event = platform.wait(1_000);
+        core.tick();
+        core.save_if_due();
+        show = false;
         match event {
-            PlatformEvent::Show => show = true,
-            PlatformEvent::ToggleRadio => {
-                core.toggle_radio();
-                core.save_now();
-                show = false;
-            }
-            PlatformEvent::Quit => break,
+            Some(PlatformEvent::Show) => show = true,
+            Some(PlatformEvent::ToggleRadio) => core.toggle_radio(),
+            Some(PlatformEvent::Quit) => break,
+            None => {}
         }
     }
     core.save_now();

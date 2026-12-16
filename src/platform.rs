@@ -33,7 +33,7 @@ mod windows_impl {
     use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
     use windows_sys::Win32::System::Threading::{
         CreateEventW, CreateMutexW, GetCurrentProcess, OpenEventW, SetEvent, WaitForSingleObject,
-        EVENT_MODIFY_STATE, INFINITE,
+        EVENT_MODIFY_STATE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
@@ -169,27 +169,27 @@ mod windows_impl {
             None
         }
 
-        /// Fenêtre fermée : attend le prochain événement en pompant les messages
-        /// Windows (nécessaires à l'icône de notification et au raccourci).
+        /// Fenêtre fermée : attend le prochain événement, au plus `timeout_ms`, en
+        /// pompant les messages Windows (nécessaires à l'icône de notification et
+        /// au raccourci). None si le délai est écoulé sans événement.
         /// Ne consomme presque rien : le thread dort tant qu'il ne se passe rien.
-        pub fn wait(&self) -> PlatformEvent {
-            loop {
-                if let Some(e) = self.poll() {
-                    return e;
-                }
-                let handles = [self.show_event];
-                let count = if self.show_event.is_null() { 0 } else { 1 };
-                // SAFETY : tableau de `count` handles valides ; MSG est une simple
-                // structure C, initialisée à zéro puis remplie par PeekMessageW.
-                unsafe {
-                    MsgWaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE, QS_ALLINPUT);
-                    let mut msg: MSG = std::mem::zeroed();
-                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
+        pub fn wait(&self, timeout_ms: u32) -> Option<PlatformEvent> {
+            if let Some(e) = self.poll() {
+                return Some(e);
+            }
+            let handles = [self.show_event];
+            let count = if self.show_event.is_null() { 0 } else { 1 };
+            // SAFETY : tableau de `count` handles valides ; MSG est une simple
+            // structure C, initialisée à zéro puis remplie par PeekMessageW.
+            unsafe {
+                MsgWaitForMultipleObjects(count, handles.as_ptr(), 0, timeout_ms, QS_ALLINPUT);
+                let mut msg: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
             }
+            self.poll()
         }
     }
 
@@ -275,8 +275,8 @@ mod fallback {
         pub fn poll(&self) -> Option<PlatformEvent> {
             None
         }
-        pub fn wait(&self) -> PlatformEvent {
-            PlatformEvent::Quit
+        pub fn wait(&self, _timeout_ms: u32) -> Option<PlatformEvent> {
+            Some(PlatformEvent::Quit)
         }
     }
 

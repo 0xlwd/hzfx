@@ -3,11 +3,49 @@
 use super::eq_graph::{self, Axes};
 use super::*;
 use crate::dsp::filters::response_db;
-use crate::lyrics::Lyrics;
+use crate::lyrics::{LyricLine, Lyrics};
 use crate::media::LyricsState;
 use crate::params::FilterSet;
 
-pub(super) const TABS: [&str; 5] = ["Égaliseur", "Casque", "Presets", "Paroles", "Réglages"];
+pub(super) const TABS: [&str; 6] = ["Égaliseur", "Casque", "Presets", "Paroles", "Test", "Réglages"];
+
+/// Nombre de manches d'un test à l'aveugle.
+const BLIND_ROUNDS: usize = 5;
+
+/// Test à l'aveugle : A et B sont l'original et la radio, dans un ordre tiré au
+/// hasard à chaque manche, à volume égal. On note lequel l'utilisateur préfère.
+pub(super) struct BlindTest {
+    rng: u64,
+    /// La radio est-elle « A » dans cette manche ?
+    a_is_radio: bool,
+    /// Écoute en cours : 0 = A, 1 = B.
+    pub listening: usize,
+    /// Pour chaque manche jouée : la radio a-t-elle été préférée ?
+    picks: Vec<bool>,
+    /// Révélation de la manche qui vient d'être jouée (préféré la radio ?, instant).
+    reveal: Option<(bool, f32)>,
+    /// Réglages à remettre à la fin.
+    saved_radio_on: bool,
+    saved_match: bool,
+}
+
+impl BlindTest {
+    fn next_random(&mut self) -> bool {
+        // xorshift64 : largement suffisant pour tirer à pile ou face.
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng & 1 == 1
+    }
+
+    pub fn radio_on(&self) -> bool {
+        (self.listening == 0) == self.a_is_radio
+    }
+
+    fn finished(&self) -> bool {
+        self.picks.len() >= BLIND_ROUNDS && self.reveal.is_none()
+    }
+}
 
 fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.label(egui::RichText::new(title).color(MUTED).size(12.5));
@@ -46,6 +84,7 @@ impl RadioApp<'_> {
                 1 => self.tab_headphone(ui),
                 2 => self.tab_presets(ui),
                 3 => self.tab_lyrics(ui),
+                4 => self.tab_blind_test(ui),
                 _ => self.tab_settings(ui),
             }
         });
@@ -55,7 +94,7 @@ impl RadioApp<'_> {
         let mut eq = self.core.user_eq.clone();
         let mut changed = false;
         ui.horizontal(|ui| {
-            changed |= toggle(ui, &mut eq.enabled);
+            changed |= toggle(ui, "user_eq", &mut eq.enabled);
             ui.label(egui::RichText::new("Égaliseur perso").color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill_button(ui, "Remettre à plat", 130.0, false).clicked() {
@@ -90,7 +129,7 @@ impl RadioApp<'_> {
         } else {
             let mut set = self.core.headphone.clone();
             ui.horizontal(|ui| {
-                if toggle(ui, &mut set.enabled) {
+                if toggle(ui, "headphone", &mut set.enabled) {
                     let source = self.core.headphone_source.clone();
                     self.core.set_headphone(set.clone(), source);
                 }
@@ -140,6 +179,7 @@ impl RadioApp<'_> {
     fn tab_presets(&mut self, ui: &mut egui::Ui) {
         let current = self.core.settings.tone();
         let row = |ui: &mut egui::Ui, name: &str, active: bool| -> (bool, bool) {
+            let key = Id::NULL.with(("preset_row", name.to_string()));
             let mut apply = false;
             let mut delete = false;
             ui.horizontal(|ui| {
@@ -148,8 +188,8 @@ impl RadioApp<'_> {
                 ui.painter().circle_filled(r.center(), 5.0, dot);
                 ui.label(egui::RichText::new(name).color(if active { TEXT } else { MUTED }).size(14.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    delete = window_button(ui, WinButton::Close).on_hover_text("Supprimer").clicked();
-                    apply = pill_button(ui, "Appliquer", 96.0, false).clicked();
+                    delete = window_button_id(ui, key.with("del"), WinButton::Close).on_hover_text("Supprimer").clicked();
+                    apply = pill_button_id(ui, key.with("apply"), "Appliquer", 96.0, false).clicked();
                 });
             });
             (apply, delete)
@@ -195,7 +235,7 @@ impl RadioApp<'_> {
     fn tab_lyrics(&mut self, ui: &mut egui::Ui) {
         if self.demo {
             // Paroles inventées, juste pour voir le rendu sans audio.
-            let lines: Vec<(f32, String)> = [
+            let lines: Vec<LyricLine> = [
                 "Première ligne de démonstration",
                 "Le texte défile avec le morceau",
                 "La ligne en cours prend la couleur d'accent",
@@ -207,7 +247,7 @@ impl RadioApp<'_> {
             ]
             .iter()
             .enumerate()
-            .map(|(i, l)| (i as f32 * 2.0, l.to_string()))
+            .map(|(i, l)| LyricLine { start: i as f32 * 2.0, text: l.to_string(), words: Vec::new() })
             .collect();
             let t = self.time % 16.0;
             self.synced_lyrics(ui, &lines, t);
@@ -239,7 +279,7 @@ impl RadioApp<'_> {
     }
 
     /// Paroles qui défilent : la ligne en cours au centre, les autres s'estompent.
-    fn synced_lyrics(&mut self, ui: &mut egui::Ui, lines: &[(f32, String)], position: f32) {
+    fn synced_lyrics(&mut self, ui: &mut egui::Ui, lines: &[LyricLine], position: f32) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 440.0), Sense::hover());
         let p = ui.painter().with_clip_rect(rect);
         let current = Lyrics::current_line(lines, position);
@@ -249,9 +289,9 @@ impl RadioApp<'_> {
         let galleys: Vec<_> = lines
             .iter()
             .enumerate()
-            .map(|(i, (_, l))| {
+            .map(|(i, l)| {
                 let on = Some(i) == current;
-                let text = if l.is_empty() { "…".to_string() } else { l.clone() };
+                let text = if l.text.is_empty() { "…".to_string() } else { l.text.clone() };
                 // Couleur « à remplir » : chaque ligne reçoit la sienne au dessin.
                 p.layout(text, FontId::proportional(if on { 19.0 } else { 15.5 }), Color32::PLACEHOLDER, width)
             })
@@ -274,10 +314,11 @@ impl RadioApp<'_> {
             let distance = ((y + g.size().y / 2.0 - rect.center().y).abs() / (rect.height() / 2.0)).min(1.0);
             let fade = 1.0 - 0.75 * distance;
             let color = match current {
-                Some(c) if c == i => accent(),
+                Some(c) if c == i => TEXT,
                 Some(c) if i < c => MUTED.gamma_multiply(0.7 * fade),
                 _ => TEXT.gamma_multiply(0.75 * fade),
             };
+            let pos = Pos2::new(rect.left() + 10.0, y);
             if Some(i) == current {
                 let center = Pos2::new(rect.left() + 8.0 + g.size().x / 2.0, y + g.size().y / 2.0);
                 glow(&p, center, g.size().x.max(80.0) * 0.6, accent(), 0.5);
@@ -288,13 +329,175 @@ impl RadioApp<'_> {
                     accent(),
                 );
             }
-            p.galley(Pos2::new(rect.left() + 10.0, y), g, color);
+            p.galley(pos, g.clone(), color);
+            if Some(i) == current {
+                // Karaoké : la partie déjà chantée passe à la couleur d'accent, par-dessus.
+                let sung = Lyrics::karaoke_chars(lines, i, position);
+                paint_karaoke(&p, pos, &g, sung, accent());
+            }
+        }
+    }
+
+    fn start_blind_test(&mut self) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x9e37_79b9, |d| d.as_nanos() as u64)
+            | 1;
+        let mut test = BlindTest {
+            rng: seed,
+            a_is_radio: false,
+            listening: 0,
+            picks: Vec::new(),
+            reveal: None,
+            saved_radio_on: self.core.settings.radio_on,
+            saved_match: self.core.settings.match_loudness,
+        };
+        test.a_is_radio = test.next_random();
+        self.blind = Some(test);
+        self.apply_blind();
+    }
+
+    /// Recopie l'écoute en cours du test dans les réglages (volume égal forcé).
+    pub(super) fn apply_blind(&mut self) {
+        let Some(test) = &self.blind else { return };
+        let mut s = self.core.settings;
+        s.radio_on = test.radio_on();
+        s.match_loudness = true;
+        self.core.set_settings(s);
+    }
+
+    pub(super) fn stop_blind_test(&mut self) {
+        if let Some(test) = self.blind.take() {
+            let mut s = self.core.settings;
+            s.radio_on = test.saved_radio_on;
+            s.match_loudness = test.saved_match;
+            self.core.set_settings(s);
+        }
+    }
+
+    fn tab_blind_test(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Test à l'aveugle");
+        let Some(test) = &self.blind else {
+            ui.label(egui::RichText::new(
+                "Écoute A et B, puis dis lequel tu préfères. L'un est l'original, l'autre la version radio, \
+                 dans un ordre tiré au hasard, et au même volume perçu.",
+            ).color(TEXT));
+            note(ui, &format!("{BLIND_ROUNDS} manches. Lance un morceau avant de commencer."));
+            if !self.core.running() && !self.demo {
+                ui.label(egui::RichText::new("Le son est arrêté : démarre-le avec le bouton marche.").color(WARM).size(12.0));
+            }
+            if pill_button(ui, "Commencer le test", 160.0, true).clicked() {
+                self.start_blind_test();
+            }
+            return;
+        };
+
+        // Fin de la révélation : manche suivante (ou fin du test).
+        if let Some((_, at)) = test.reveal {
+            if self.time - at > 1.6 {
+                let test = self.blind.as_mut().expect("test en cours");
+                test.reveal = None;
+                if test.picks.len() < BLIND_ROUNDS {
+                    test.a_is_radio = test.next_random();
+                    test.listening = 0;
+                    self.apply_blind();
+                }
+            }
+        }
+        let Some(test) = &self.blind else { return };
+
+        if test.finished() {
+            let radio = test.picks.iter().filter(|p| **p).count();
+            let (r, total) = (radio, test.picks.len());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
+            let p = ui.painter();
+            glow(p, rect.center(), 140.0, accent(), 0.8);
+            text(p, rect.center() - Vec2::new(0.0, 16.0), Align2::CENTER_CENTER, &format!("{r} / {total}"), 40.0, accent());
+            text(p, rect.center() + Vec2::new(0.0, 26.0), Align2::CENTER_CENTER, "manches où tu as préféré la radio", 13.0, TEXT);
+            let verdict = match r {
+                r if r * 5 >= total * 4 => "La version radio te plaît nettement plus.",
+                r if r * 5 >= total * 3 => "Plutôt la radio, mais ce n'est pas tranché.",
+                r if r * 5 >= total * 2 => "Pas de préférence claire : les deux se valent pour toi.",
+                _ => "Tu préfères plutôt l'original. Essaie un preset plus doux ?",
+            };
+            note(ui, verdict);
+            ui.horizontal(|ui| {
+                if pill_button(ui, "Recommencer", 120.0, true).clicked() {
+                    self.stop_blind_test();
+                    self.start_blind_test();
+                }
+                if pill_button(ui, "Terminer", 100.0, false).clicked() {
+                    self.stop_blind_test();
+                }
+            });
+            return;
+        }
+
+        let round = (test.picks.len() + usize::from(test.reveal.is_none())).min(BLIND_ROUNDS);
+        note(ui, &format!("Manche {round} sur {BLIND_ROUNDS} · volume égal activé"));
+        // Points de progression.
+        let (dots, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
+        for k in 0..BLIND_ROUNDS {
+            let c = dots.left_center() + Vec2::new(7.0 + k as f32 * 18.0, 0.0);
+            let done = k < test.picks.len();
+            ui.painter().circle_filled(c, 5.0, if done { accent() } else { TRACK });
+        }
+
+        if let Some((picked_radio, at)) = test.reveal {
+            // Révélation animée.
+            let t = ease_out_cubic((self.time - at) / 0.4);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
+            let p = ui.painter();
+            glow(p, rect.center(), 120.0 * t, accent(), t);
+            let msg = if picked_radio { "Tu as choisi la radio" } else { "Tu as choisi l'original" };
+            text(p, rect.center(), Align2::CENTER_CENTER, msg, 22.0 * (0.8 + 0.2 * t), accent().gamma_multiply(t));
+            return;
+        }
+
+        let listening = test.listening;
+        let mut slot = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(Id::NULL.with("blind_ab_slot"))
+                .max_rect(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 56.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+        );
+        let w = ui.available_width();
+        if let Some(i) = segmented(&mut slot, Id::NULL.with("blind_ab"), Vec2::new(w, 56.0), &["A", "B"], Some(listening)) {
+            if let Some(test) = &mut self.blind {
+                test.listening = i;
+            }
+            self.apply_blind();
+        }
+        ui.add_space(66.0);
+        note(ui, "Passe de A à B autant que tu veux, puis choisis :");
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            let half = (ui.available_width() - 8.0) / 2.0;
+            if pill_button(ui, "Je préfère A", half, false).clicked() {
+                pick = Some(0);
+            }
+            if pill_button(ui, "Je préfère B", half, false).clicked() {
+                pick = Some(1);
+            }
+        });
+        if let Some(choice) = pick {
+            let time = self.time;
+            if let Some(test) = &mut self.blind {
+                let picked_radio = (choice == 0) == test.a_is_radio;
+                test.picks.push(picked_radio);
+                test.reveal = Some((picked_radio, time));
+            }
+        }
+        ui.add_space(6.0);
+        if pill_button(ui, "Abandonner", 110.0, false).clicked() {
+            self.stop_blind_test();
         }
     }
 
     fn tab_settings(&mut self, ui: &mut egui::Ui) {
         let width = ui.available_width();
         let mut restart = false;
+        let mut new_output = None;
         section_title(ui, "Audio");
         egui::Grid::new("devices").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
             let core = &mut *self.core;
@@ -310,11 +513,16 @@ impl RadioApp<'_> {
             let current = core.sel_out.map_or_else(|| "—".into(), |i| core.outputs[i].name.clone());
             egui::ComboBox::from_id_salt("output").width(width - 110.0).selected_text(current).show_ui(ui, |ui| {
                 for (i, d) in core.outputs.iter().enumerate() {
-                    restart |= ui.selectable_value(&mut core.sel_out, Some(i), &d.name).changed();
+                    if ui.selectable_label(core.sel_out == Some(i), &d.name).clicked() && core.sel_out != Some(i) {
+                        new_output = Some(i);
+                    }
                 }
             });
             ui.end_row();
         });
+        if let Some(i) = new_output {
+            self.core.switch_output(i);
+        }
         if pill_button(ui, "Actualiser la liste", 160.0, false).clicked() {
             self.core.refresh_devices();
             restart = true;
@@ -322,6 +530,21 @@ impl RadioApp<'_> {
         if restart {
             self.core.start();
         }
+        ui.horizontal(|ui| {
+            let mut on = self.core.follow_default;
+            if toggle(ui, "follow_default", &mut on) {
+                self.core.set_follow_default(on);
+            }
+            ui.label(egui::RichText::new("Suivre la sortie par défaut du système").color(TEXT));
+        });
+        ui.horizontal(|ui| {
+            let mut on = self.core.per_output;
+            if toggle(ui, "per_output", &mut on) {
+                self.core.set_per_output(on);
+            }
+            ui.label(egui::RichText::new("Réglages séparés par sortie").color(TEXT));
+        });
+        note(ui, "Casque et enceintes gardent chacun leur preset, leur égaliseur et leur correction casque.");
 
         ui.add_space(6.0);
         section_title(ui, "Volume auto");
@@ -341,7 +564,7 @@ impl RadioApp<'_> {
         if cfg!(windows) {
             ui.horizontal(|ui| {
                 let mut on = self.core.translucent;
-                if toggle(ui, &mut on) {
+                if toggle(ui, "translucent", &mut on) {
                     self.core.set_translucent(on);
                 }
                 ui.label(egui::RichText::new("Fond transparent flou").color(TEXT));
@@ -354,7 +577,7 @@ impl RadioApp<'_> {
             section_title(ui, "Windows");
             ui.horizontal(|ui| {
                 let mut on = self.core.autostart;
-                if toggle(ui, &mut on) {
+                if toggle(ui, "autostart", &mut on) {
                     self.core.set_autostart(on);
                 }
                 ui.label(egui::RichText::new("Lancer avec Windows").color(TEXT));
@@ -381,5 +604,30 @@ impl RadioApp<'_> {
             self.core.quit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+}
+
+/// Peint, par-dessus la ligne, les `sung` premiers caractères dans `color`,
+/// rangée par rangée (la ligne peut passer sur plusieurs rangées).
+fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Galley>, sung: f32, color: Color32) {
+    let mut remaining = sung;
+    for row in &galley.rows {
+        if remaining <= 0.0 {
+            break;
+        }
+        let glyphs = &row.row.glyphs;
+        let n = glyphs.len() as f32;
+        let row_rect = row.rect().translate(pos.to_vec2());
+        let x = if remaining >= n {
+            row_rect.right()
+        } else {
+            // Position dans la rangée, avec une interpolation à l'intérieur du glyphe.
+            let k = remaining.floor() as usize;
+            let g = &glyphs[k];
+            row_rect.left() + g.pos.x + g.advance_width * remaining.fract()
+        };
+        let clip = Rect::from_min_max(row_rect.min - Vec2::new(2.0, 2.0), Pos2::new(x, row_rect.bottom() + 2.0));
+        p.with_clip_rect(clip.intersect(p.clip_rect())).galley(pos, galley.clone(), color);
+        remaining -= n;
     }
 }

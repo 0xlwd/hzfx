@@ -12,12 +12,14 @@ use std::time::Instant;
 
 use crate::lyrics::{self, Lyrics};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub enum MediaCommand {
     PlayPause,
     Next,
     Previous,
+    /// Aller à cette position (secondes).
+    Seek(f32),
 }
 
 pub struct Artwork {
@@ -26,6 +28,8 @@ pub struct Artwork {
     pub height: usize,
     /// Couleur dominante (saturée), utilisée pour teinter le halo.
     pub dominant: [u8; 3],
+    /// Trois couleurs prises dans différentes zones de la pochette (fond animé).
+    pub palette: [[u8; 3]; 3],
 }
 
 pub struct NowPlaying {
@@ -130,6 +134,19 @@ pub fn dominant_color(rgba: &[u8]) -> [u8; 3] {
     avg.map(|c| (c / max * 230.0).clamp(0.0, 255.0) as u8)
 }
 
+/// Couleur dominante d'une zone (fractions de largeur / hauteur) de l'image.
+pub fn region_color(rgba: &[u8], width: usize, height: usize, x: (f32, f32), y: (f32, f32)) -> [u8; 3] {
+    let (x0, x1) = ((x.0 * width as f32) as usize, ((x.1 * width as f32) as usize).max(1));
+    let (y0, y1) = ((y.0 * height as f32) as usize, ((y.1 * height as f32) as usize).max(1));
+    let mut px = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+    for row in y0..y1.min(height) {
+        let start = (row * width + x0) * 4;
+        let end = (row * width + x1.min(width)) * 4;
+        px.extend_from_slice(&rgba[start..end]);
+    }
+    dominant_color(&px)
+}
+
 /// Décode une image (JPEG/PNG) en vignette RGBA.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn decode_artwork(bytes: &[u8]) -> Option<Artwork> {
@@ -137,7 +154,12 @@ pub fn decode_artwork(bytes: &[u8]) -> Option<Artwork> {
     let (width, height) = (img.width() as usize, img.height() as usize);
     let rgba = img.into_raw();
     let dominant = dominant_color(&rgba);
-    Some(Artwork { rgba, width, height, dominant })
+    let palette = [
+        region_color(&rgba, width, height, (0.0, 0.5), (0.0, 0.5)),
+        region_color(&rgba, width, height, (0.5, 1.0), (0.5, 1.0)),
+        region_color(&rgba, width, height, (0.25, 0.75), (0.25, 0.75)),
+    ];
+    Some(Artwork { rgba, width, height, dominant, palette })
 }
 
 /// Relevé brut d'un backend.
@@ -317,6 +339,8 @@ mod backend {
                             MediaCommand::PlayPause => s.TryTogglePlayPauseAsync(),
                             MediaCommand::Next => s.TrySkipNextAsync(),
                             MediaCommand::Previous => s.TrySkipPreviousAsync(),
+                            // Position en ticks de 100 ns.
+                            MediaCommand::Seek(t) => s.TryChangePlaybackPositionAsync((t.max(0.0) as f64 * 1e7) as i64),
                         };
                         let _ = op.and_then(|o| o.join());
                     }
@@ -392,9 +416,10 @@ return ""
             match commands.recv_timeout(Duration::from_millis(1_000)) {
                 Ok(cmd) => {
                     let verb = match cmd {
-                        MediaCommand::PlayPause => "playpause",
-                        MediaCommand::Next => "next track",
-                        MediaCommand::Previous => "previous track",
+                        MediaCommand::PlayPause => "playpause".to_string(),
+                        MediaCommand::Next => "next track".to_string(),
+                        MediaCommand::Previous => "previous track".to_string(),
+                        MediaCommand::Seek(t) => format!("set player position to {:.1}", t.max(0.0)),
                     };
                     let _ = osascript(&format!("tell application \"Spotify\" to {verb}"));
                 }
@@ -421,6 +446,15 @@ mod tests {
         }
         let [r, g, b] = dominant_color(&px);
         assert!(r > g + 60 && r > b + 60, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn region_color_reads_the_right_quarter() {
+        // Image 2×2 : rouge en haut à gauche, bleu en bas à droite.
+        let px = [255, 0, 0, 255, 128, 128, 128, 255, 128, 128, 128, 255, 0, 0, 255, 255];
+        let tl = region_color(&px, 2, 2, (0.0, 0.5), (0.0, 0.5));
+        let br = region_color(&px, 2, 2, (0.5, 1.0), (0.5, 1.0));
+        assert!(tl[0] > tl[2] && br[2] > br[0], "{tl:?} {br:?}");
     }
 
     #[test]
