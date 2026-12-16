@@ -32,3 +32,5 @@ jobs:
           gh release view latest >/dev/null 2>&1 || \
             gh release create latest --title "Dernier build" --notes "Build automatique de la branche main." --prerelease
           gh release upload latest target/release/radio-fx.exe --clobber
+          # Le commit dans les notes permet à l'app de savoir si elle est à jour.
+          gh release edit latest --notes "commit: $GITHUB_SHA"

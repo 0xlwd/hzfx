@@ -1,6 +1,8 @@
 //! Dynamique : AGC, compresseur (une bande, stéréo lié), clipper doux et limiteur
 //! avec anticipation.
 
+use super::biquad::{Biquad, Coeffs};
+
 #[inline]
 pub fn db_to_lin(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -19,9 +21,14 @@ pub fn time_coeff(sr: f32, ms: f32) -> f32 {
 
 // --- AGC -------------------------------------------------------------------------
 
-/// Contrôle automatique du gain : ramène lentement le niveau moyen (RMS) vers une
-/// cible, pour que tous les morceaux sortent au même volume.
+/// Contrôle automatique du gain : ramène lentement le niveau moyen vers une cible,
+/// pour que tous les morceaux sortent au même volume.
+///
+/// Le niveau est mesuré après une pondération « K » (celle de la norme LUFS) :
+/// les graves comptent moins et le haut-médium un peu plus, comme pour l'oreille.
 pub struct Agc {
+    /// Filtres de pondération du détecteur, par canal : passe-haut 38 Hz + plateau +4 dB.
+    weighting: [[Biquad; 2]; 2],
     /// Moyenne glissante du carré du signal (~3 s).
     mean_square: f32,
     ms_coeff: f32,
@@ -37,7 +44,12 @@ pub struct Agc {
 
 impl Agc {
     pub fn new(sr: f32) -> Self {
+        let k = [
+            Biquad::new(Coeffs::highpass(sr, 38.0, 0.5)),
+            Biquad::new(Coeffs::high_shelf(sr, 1_681.0, 4.0)),
+        ];
         Self {
+            weighting: [k; 2],
             mean_square: 0.0,
             ms_coeff: time_coeff(sr, 3_000.0),
             gain_db: 0.0,
@@ -58,7 +70,12 @@ impl Agc {
 
     #[inline]
     pub fn process(&mut self, l: f32, r: f32, enabled: bool) -> (f32, f32) {
-        let x = 0.5 * (l * l + r * r);
+        let [wl, wr] = &mut self.weighting;
+        let kl = wl[0].process(l);
+        let kl = wl[1].process(kl);
+        let kr = wr[0].process(r);
+        let kr = wr[1].process(kr);
+        let x = 0.5 * (kl * kl + kr * kr);
         self.mean_square = x + self.ms_coeff * (self.mean_square - x);
         let level_db = 10.0 * self.mean_square.max(1e-12).log10();
 
@@ -143,6 +160,46 @@ pub fn soft_clip(x: f32, knee: f32, ceiling: f32) -> f32 {
     let range = ceiling - knee;
     let y = knee + range * ((a - knee) / range).tanh();
     y.copysign(x)
+}
+
+/// Clipper doux calculé à double fréquence d'échantillonnage.
+///
+/// Écrêter crée des harmoniques ; au-dessus de la moitié de la fréquence
+/// d'échantillonnage, elles se replient en sons parasites métalliques. En travaillant
+/// à 2× puis en filtrant avant de revenir à 1×, on les élimine presque toutes.
+pub struct OversampledClipper {
+    up: [Biquad; 4],
+    down: [Biquad; 4],
+}
+
+/// Q des 4 cellules d'un Butterworth d'ordre 8.
+const BUTTERWORTH_8_Q: [f32; 4] = [0.5098, 0.6013, 0.9000, 2.5629];
+
+impl OversampledClipper {
+    pub fn new(sr: f32) -> Self {
+        // Coupure à 0,45 × la fréquence d'origine, exprimée à la fréquence doublée.
+        let lp = |q| Biquad::new(Coeffs::lowpass(sr * 2.0, sr * 0.45, q));
+        Self {
+            up: BUTTERWORTH_8_Q.map(lp),
+            down: BUTTERWORTH_8_Q.map(lp),
+        }
+    }
+
+    #[inline]
+    fn run(filters: &mut [Biquad; 4], x: f32) -> f32 {
+        filters.iter_mut().fold(x, |acc, f| f.process(acc))
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32, knee: f32, ceiling: f32) -> f32 {
+        // Insertion d'un zéro entre chaque échantillon (gain ×2 pour compenser).
+        let a = Self::run(&mut self.up, x * 2.0);
+        let b = Self::run(&mut self.up, 0.0);
+        let a = Self::run(&mut self.down, soft_clip(a, knee, ceiling));
+        Self::run(&mut self.down, soft_clip(b, knee, ceiling));
+        // On ne garde qu'un échantillon sur deux.
+        a
+    }
 }
 
 // --- Limiteur avec anticipation ------------------------------------------------------
@@ -264,6 +321,32 @@ mod tests {
         }
         // La cible est −18 dB : il faut +12 dB, plafonné à +10.
         assert!((agc.gain_db() - 10.0).abs() < 0.5, "gain : {}", agc.gain_db());
+    }
+
+    #[test]
+    fn oversampled_clipper_is_transparent_when_not_clipping() {
+        let sr = 48_000.0;
+        for freq in [100.0, 1_000.0, 10_000.0] {
+            let mut c = OversampledClipper::new(sr);
+            let input: Vec<f32> = (0..9_600)
+                .map(|i| 0.3 * (2.0 * std::f32::consts::PI * freq * i as f32 / sr).sin())
+                .collect();
+            let out: Vec<f32> = input.iter().map(|&x| c.process(x, 0.7, 1.0)).collect();
+            let rms = |b: &[f32]| (b.iter().map(|x| x * x).sum::<f32>() / b.len() as f32).sqrt();
+            let ratio = rms(&out[4_800..]) / rms(&input[4_800..]);
+            assert!((ratio - 1.0).abs() < 0.03, "{freq} Hz : {ratio}");
+        }
+    }
+
+    #[test]
+    fn oversampled_clipper_tames_loud_input() {
+        let mut c = OversampledClipper::new(48_000.0);
+        let peak = (0..9_600)
+            .map(|i| c.process(3.0 * (i as f32 * 0.13).sin(), 0.7, 1.0).abs())
+            .skip(200)
+            .fold(0.0f32, f32::max);
+        // Le filtrage peut dépasser légèrement le plafond ; le limiteur suit derrière.
+        assert!(peak < 1.15, "crête {peak}");
     }
 
     #[test]

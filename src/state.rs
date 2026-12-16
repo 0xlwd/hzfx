@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{self, DeviceEntry, Engine};
 use crate::config::Config;
+use crate::media::Media;
 use crate::params::{Meters, Params, Settings};
 use crate::platform::{self, Platform};
+use crate::updater::Updater;
 
 /// Délai entre le dernier changement de réglage et l'écriture sur disque.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -25,8 +27,16 @@ pub struct Core {
     pub status: String,
     pub platform: Option<Platform>,
     pub autostart: bool,
+    /// Index de la couleur d'accent (voir `ui::ACCENTS`).
+    pub accent: usize,
     /// Demande de fermeture complète (et pas seulement de la fenêtre).
     pub quit: bool,
+    /// Morceau en cours, lu en tâche de fond.
+    pub media: Media,
+    /// Vérification et installation des mises à jour.
+    pub updater: Updater,
+    /// Fenêtre en mode compact (gardé si on ferme puis rouvre la fenêtre).
+    pub mini: bool,
     saved: Config,
     dirty_since: Option<Instant>,
 }
@@ -47,7 +57,11 @@ impl Core {
             status: String::new(),
             platform,
             autostart: platform::autostart_enabled(),
+            accent: saved.accent,
             quit: false,
+            media: Media::start(),
+            updater: Updater::start(),
+            mini: false,
             saved,
             dirty_since: None,
         };
@@ -136,6 +150,13 @@ impl Core {
         self.mark_dirty();
     }
 
+    pub fn set_accent(&mut self, index: usize) {
+        if self.accent != index {
+            self.accent = index;
+            self.mark_dirty();
+        }
+    }
+
     pub fn toggle_radio(&mut self) {
         let mut s = self.settings;
         s.radio_on = !s.radio_on;
@@ -158,6 +179,7 @@ impl Core {
             settings: self.settings,
             input: self.sel_in.map(|i| self.inputs[i].name.clone()).or(self.saved.input.clone()),
             output: self.sel_out.map(|i| self.outputs[i].name.clone()).or(self.saved.output.clone()),
+            accent: self.accent,
         }
     }
 

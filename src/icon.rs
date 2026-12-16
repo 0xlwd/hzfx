@@ -35,3 +35,18 @@ pub fn rgba(size: u32) -> (Vec<u8>, u32) {
     }
     (px, size)
 }
+
+#[cfg(test)]
+mod tests {
+    /// Régénère assets/icon.ico : `cargo test export_icon -- --ignored`
+    /// (écrit les pixels bruts, convertis ensuite avec ImageMagick).
+    #[test]
+    #[ignore]
+    fn export_icon() {
+        std::fs::create_dir_all("target/icon").unwrap();
+        for size in [16, 24, 32, 48, 64, 128, 256] {
+            let (px, _) = super::rgba(size);
+            std::fs::write(format!("target/icon/{size}.rgba"), px).unwrap();
+        }
+    }
+}

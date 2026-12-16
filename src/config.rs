@@ -12,6 +12,8 @@ pub struct Config {
     pub settings: Settings,
     pub input: Option<String>,
     pub output: Option<String>,
+    /// Index de la couleur d'accent choisie.
+    pub accent: usize,
 }
 
 fn path() -> Option<PathBuf> {
@@ -64,9 +66,12 @@ impl Config {
                 "compression" => s.compression = num().unwrap_or(s.compression).clamp(0.0, 1.0),
                 "clip" => s.clip = num().unwrap_or(s.clip).clamp(0.0, 1.0),
                 "width" => s.width = num().unwrap_or(s.width).clamp(0.0, 1.6),
+                "bass_boost" => s.bass_boost = num().unwrap_or(s.bass_boost).clamp(0.0, 1.0),
+                "brilliance" => s.brilliance = num().unwrap_or(s.brilliance).clamp(0.0, 1.0),
                 "out_db" => s.out_db = num().unwrap_or(s.out_db).clamp(-18.0, 0.0),
                 "input" if !value.is_empty() => c.input = Some(value.to_string()),
                 "output" if !value.is_empty() => c.output = Some(value.to_string()),
+                "accent" => c.accent = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -78,7 +83,8 @@ impl Config {
         format!(
             "# Réglages de Radio FX\n\
              radio_on = {}\nagc = {}\ndrive_db = {}\nbass_db = {}\ntreble_db = {}\n\
-             compression = {}\nclip = {}\nwidth = {}\nout_db = {}\ninput = {}\noutput = {}\n",
+             compression = {}\nclip = {}\nwidth = {}\nbass_boost = {}\nbrilliance = {}\nout_db = {}\n\
+             input = {}\noutput = {}\naccent = {}\n",
             s.radio_on,
             s.agc,
             s.drive_db,
@@ -87,9 +93,12 @@ impl Config {
             s.compression,
             s.clip,
             s.width,
+            s.bass_boost,
+            s.brilliance,
             s.out_db,
             self.input.as_deref().unwrap_or(""),
             self.output.as_deref().unwrap_or(""),
+            self.accent,
         )
     }
 }

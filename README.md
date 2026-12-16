@@ -34,11 +34,13 @@ cargo build --release
 |---|---|
 | Passe-haut 30 Hz | Retire les infra-basses qui feraient pomper la compression |
 | EQ | Plateau grave (110 Hz), creux bas-médiums (350 Hz), plateau aigu (6 kHz) |
-| Volume auto (AGC) | Ramène lentement chaque morceau au même niveau moyen |
+| Volume auto (AGC) | Ramène lentement chaque morceau au même niveau, mesuré comme l'oreille (pondération K) |
 | Drive | Pousse le signal dans la compression |
+| Basses+ | Ajoute les harmoniques des graves : on les entend même sur un petit casque |
+| Brillance | « Exciter » : harmoniques dans les aigus, pour plus d'air |
 | Compression 5 bandes | Coupures à 120 Hz, 400 Hz, 2 kHz et 6 kHz ; chaque bande compressée à part |
-| Largeur stéréo | Traitement mid/side |
-| Clipper doux | Arrondit les pics restants : plus de punch sans pompage |
+| Largeur stéréo | Traitement mid/side ; tout ce qui est sous 120 Hz passe en mono |
+| Clipper doux | Arrondit les pics restants, calculé à double fréquence pour éviter les sons parasites |
 | Limiteur avec anticipation | Voit les pics 2 ms à l'avance ; plafond à −0,3 dBFS |
 | Volume | Baisse le son traité, pour comparer à volume égal avec l'original |
 
@@ -46,11 +48,16 @@ Trois presets : **Doux**, **Pop FM**, **Urbain**. Les potards se règlent en gli
 
 ## Au quotidien
 
+- Le **morceau en cours** (titre, artiste, pochette) s'affiche avec des boutons précédent / lecture / suivant. Ces infos viennent de l'API média de Windows : pas besoin de l'API Spotify. Le halo du spectre prend la couleur de la pochette.
+- Le **mode compact** (bouton à côté de réduire) transforme la fenêtre en petite barre toujours au premier plan. Double-clic dessus pour revenir au mode complet.
+- La **couleur d'accent** se choisit dans **Réglages**.
+
 - **Fermer la fenêtre** laisse Radio FX tourner dans la **zone de notification** : la fenêtre et son rendu graphique sont libérés, seul le moteur audio reste en mémoire. Clic sur l'icône pour la rouvrir, clic droit pour le menu.
 - **Ctrl + Alt + R** bascule entre Original et Radio, même fenêtre fermée.
 - **Lancer avec Windows** se règle dans **Réglages**. L'app démarre alors directement dans la zone de notification.
 - Les réglages et les périphériques choisis sont sauvegardés dans `%APPDATA%\RadioFX\config.ini`.
 - Relancer l'exe alors qu'il tourne déjà rouvre simplement la fenêtre.
+- **Mises à jour** : au démarrage, l'app compare son commit à celui de la release `latest` et propose un bouton **Mettre à jour**. Ça ne marche que si le dépôt (ou au moins la release) est **public** : un dépôt privé renvoie « introuvable ».
 
 ## Limites connues
 
@@ -69,14 +76,18 @@ src/
 ├── platform.rs    Zone de notification, raccourci global, démarrage auto (Windows)
 ├── config.rs      Sauvegarde des réglages
 ├── params.rs      Réglages, presets, vumètres partagés sans verrou (atomics)
+├── media.rs       Morceau en cours et contrôles (API média de Windows)
+├── updater.rs     Mise à jour depuis la release GitHub
 ├── icon.rs        Icône générée par le code
 └── dsp/
     ├── mod.rs         Chaîne radio + analyseur de spectre
     ├── biquad.rs      Filtres (RBJ cookbook)
     ├── dynamics.rs    AGC, compresseur, clipper, limiteur
     └── resampler.rs   Rééchantillonneur à ratio variable (Hermite)
+build.rs           Icône et infos de l'exe, commit du build
+assets/icon.ico    Icône (régénérée par `cargo test export_icon -- --ignored`)
 ```
 
-`platform.rs` contient les seuls blocs `unsafe` : des appels Win32 (instance unique, boucle de messages de la zone de notification), commentés un par un.
+Les seuls blocs `unsafe` sont des appels Win32 dans `platform.rs` (instance unique, boucle de messages de la zone de notification) et `media.rs` (initialisation WinRT), commentés un par un.
 
 `RADIO_FX_DEMO=1` anime les vumètres sans audio, pratique pour travailler l'interface.

@@ -29,7 +29,7 @@ mod windows_impl {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
     use windows_sys::Win32::System::Threading::{
         CreateEventW, CreateMutexW, GetCurrentProcess, OpenEventW, SetEvent, WaitForSingleObject,
@@ -64,16 +64,23 @@ mod windows_impl {
         show_event: HANDLE,
     }
 
-    /// Instance unique. Renvoie false si Radio FX tourne déjà : on lui a alors
-    /// demandé d'afficher sa fenêtre, et cette instance doit s'arrêter.
-    pub fn claim_single_instance() -> bool {
+    /// Instance unique. Renvoie false si Radio FX tourne déjà : si `signal`, on lui
+    /// demande alors d'afficher sa fenêtre, et cette instance doit s'arrêter.
+    pub fn claim_single_instance(signal: bool) -> bool {
         let name = wide(MUTEX_NAME);
         // SAFETY : appels Win32 avec des chaînes UTF-16 terminées par un zéro.
-        // Le mutex reste ouvert jusqu'à la fin du processus (handle volontairement gardé).
+        // Si on obtient le mutex, il reste ouvert jusqu'à la fin du processus.
         unsafe {
-            CreateMutexW(null(), 0, name.as_ptr());
+            let mutex = CreateMutexW(null(), 0, name.as_ptr());
             if GetLastError() != ERROR_ALREADY_EXISTS {
                 return true;
+            }
+            // Pas à nous : on rend ce handle pour ne pas garder le mutex en vie.
+            if !mutex.is_null() {
+                CloseHandle(mutex);
+            }
+            if !signal {
+                return false;
             }
             let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wide(SHOW_EVENT_NAME).as_ptr());
             if !ev.is_null() {
@@ -229,7 +236,7 @@ mod fallback {
 
     pub struct Platform;
 
-    pub fn claim_single_instance() -> bool {
+    pub fn claim_single_instance(_signal: bool) -> bool {
         true
     }
 

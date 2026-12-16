@@ -1,13 +1,14 @@
 //! Chaîne de traitement « radio FM » :
-//! passe-haut 30 Hz → EQ → AGC → drive → compression 5 bandes → largeur stéréo
-//! → clipper doux → limiteur avec anticipation → volume de sortie.
+//! passe-haut 30 Hz → EQ → AGC → drive → Basses+ / Brillance → compression 5 bandes
+//! → largeur stéréo (basses mono) → clipper suréchantillonné → limiteur avec
+//! anticipation → volume de sortie.
 
 pub mod biquad;
 pub mod dynamics;
 pub mod resampler;
 
 use biquad::{Biquad, Coeffs};
-use dynamics::{db_to_lin, soft_clip, time_coeff, Agc, Compressor, Limiter};
+use dynamics::{db_to_lin, time_coeff, Agc, Compressor, Limiter, OversampledClipper};
 
 use crate::params::{Meters, Params, COMP_BANDS, SPECTRUM_BANDS};
 use std::sync::atomic::Ordering;
@@ -112,6 +113,57 @@ impl Analyzer {
     }
 }
 
+/// Basses+ : fait entendre les graves sur un petit casque en ajoutant leurs
+/// harmoniques. Le cerveau « reconstruit » la fondamentale à partir d'elles.
+struct BassEnhancer {
+    low: Biquad,
+    keep: [Biquad; 2],
+}
+
+impl BassEnhancer {
+    fn new(sr: f32) -> Self {
+        Self {
+            low: Biquad::new(Coeffs::lowpass(sr, 120.0, BUTTERWORTH_Q)),
+            // On ne garde que les harmoniques créées : 180–600 Hz.
+            keep: [
+                Biquad::new(Coeffs::highpass(sr, 180.0, BUTTERWORTH_Q)),
+                Biquad::new(Coeffs::lowpass(sr, 600.0, BUTTERWORTH_Q)),
+            ],
+        }
+    }
+
+    /// Renvoie les harmoniques à ajouter (mono).
+    #[inline]
+    fn process(&mut self, mono: f32) -> f32 {
+        let low = self.low.process(mono);
+        let sat = (low * 6.0).tanh() / 6.0;
+        let band = self.keep[0].process(sat);
+        self.keep[1].process(band)
+    }
+}
+
+/// Brillance : « exciter » qui ajoute des harmoniques aux aigus pour plus d'air.
+#[derive(Clone, Copy)]
+struct Exciter {
+    high: Biquad,
+    keep: Biquad,
+}
+
+impl Exciter {
+    fn new(sr: f32) -> Self {
+        Self {
+            high: Biquad::new(Coeffs::highpass(sr, 3_500.0, BUTTERWORTH_Q)),
+            keep: Biquad::new(Coeffs::highpass(sr, 5_000.0, BUTTERWORTH_Q)),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let high = self.high.process(x);
+        self.keep.process((high * 4.0).tanh() / 4.0)
+    }
+}
+
 /// Copie des réglages, pour ne recalculer les filtres que s'ils changent.
 #[derive(Clone, Copy, PartialEq)]
 struct Snapshot {
@@ -136,6 +188,11 @@ pub struct RadioChain {
     agc: Agc,
     xover: [Crossover; 2],
     comps: [Compressor; COMP_BANDS],
+    bass_enhancer: BassEnhancer,
+    exciter: [Exciter; 2],
+    /// Passe-haut sur le canal « side » : tout ce qui est sous 120 Hz devient mono.
+    side_hp: Biquad,
+    clippers: [OversampledClipper; 2],
     limiter: Limiter,
     analyzer: Analyzer,
     snapshot: Option<Snapshot>,
@@ -147,6 +204,8 @@ pub struct RadioChain {
     width: f32,
     clip_gain: f32,
     out_gain: f32,
+    bass_boost: f32,
+    brilliance: f32,
     param_coeff: f32,
 }
 
@@ -165,6 +224,10 @@ impl RadioChain {
             agc: Agc::new(sr),
             xover: [Crossover::new(sr); 2],
             comps: BAND_TIMING.map(|(a, r, _)| Compressor::new(sr, a, r)),
+            bass_enhancer: BassEnhancer::new(sr),
+            exciter: [Exciter::new(sr); 2],
+            side_hp: Biquad::new(Coeffs::highpass(sr, 120.0, BUTTERWORTH_Q)),
+            clippers: [OversampledClipper::new(sr), OversampledClipper::new(sr)],
             limiter: Limiter::new(sr, 2.0, 60.0, CEILING_DB),
             analyzer: Analyzer::new(sr),
             snapshot: None,
@@ -174,6 +237,8 @@ impl RadioChain {
             width: 1.0,
             clip_gain: 1.0,
             out_gain: 1.0,
+            bass_boost: 0.0,
+            brilliance: 0.0,
             param_coeff: time_coeff(sr, 20.0),
         }
     }
@@ -213,6 +278,8 @@ impl RadioChain {
         // Le clipper reçoit jusqu'à +6 dB de plus à 100 %.
         let target_clip = db_to_lin(6.0 * params.clip.get().clamp(0.0, 1.0));
         let target_out = db_to_lin(params.out_db.get());
+        let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
+        let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
         let knee = db_to_lin(CEILING_DB - 4.0);
 
@@ -229,11 +296,18 @@ impl RadioChain {
             self.width = target_width + c * (self.width - target_width);
             self.clip_gain = target_clip + c * (self.clip_gain - target_clip);
             self.out_gain = target_out + c * (self.out_gain - target_out);
+            self.bass_boost = target_bass_boost + c * (self.bass_boost - target_bass_boost);
+            self.brilliance = target_brilliance + c * (self.brilliance - target_brilliance);
 
             // EQ, AGC, drive
             let (l, r) = (self.eq[0].process(dry_l), self.eq[1].process(dry_r));
             let (l, r) = self.agc.process(l, r, agc_on);
             let (l, r) = (l * self.drive, r * self.drive);
+
+            // Basses+ (mono) et Brillance (par canal), avant la compression qui les tient.
+            let harm = self.bass_enhancer.process((l + r) * 0.5) * 3.0 * self.bass_boost;
+            let l = l + harm + self.exciter[0].process(l) * 1.2 * self.brilliance;
+            let r = r + harm + self.exciter[1].process(r) * 1.2 * self.brilliance;
 
             // Compression multibande, chaque bande stéréo liée
             let bl = self.xover[0].split(l);
@@ -246,14 +320,14 @@ impl RadioChain {
                 gr[i] = gr[i].max(comp.gain_reduction_db);
             }
 
-            // Largeur stéréo (mid/side)
+            // Largeur stéréo (mid/side), basses en mono
             let mid = (l + r) * 0.5;
-            let side = (l - r) * 0.5 * self.width;
+            let side = self.side_hp.process((l - r) * 0.5) * self.width;
             let (l, r) = (mid + side, mid - side);
 
-            // Clipper doux puis limiteur
-            let l = soft_clip(l * self.clip_gain, knee, ceiling);
-            let r = soft_clip(r * self.clip_gain, knee, ceiling);
+            // Clipper doux (à 2×) puis limiteur
+            let l = self.clippers[0].process(l * self.clip_gain, knee, ceiling);
+            let r = self.clippers[1].process(r * self.clip_gain, knee, ceiling);
             let (l, r) = self.limiter.process(l, r);
             gr[COMP_BANDS] = gr[COMP_BANDS].max(self.limiter.gain_reduction_db);
             let (l, r) = (l * self.out_gain, r * self.out_gain);
@@ -357,6 +431,45 @@ mod tests {
     }
 
     #[test]
+    fn bass_below_120_hz_ends_up_mono() {
+        let params = Params::default();
+        params.compression.set(0.0);
+        params.clip.set(0.0);
+        params.bass_boost.set(0.0);
+        params.width.set(1.6);
+        let meters = Meters::default();
+        let mut chain = RadioChain::new(48_000);
+        // Basse à 50 Hz uniquement à gauche : à la sortie, gauche et droite se ressemblent.
+        let mut buf: Vec<f32> = (0..48_000 * 2)
+            .flat_map(|i| [0.3 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / 48_000.0).sin(), 0.0])
+            .collect();
+        chain.process_interleaved(&mut buf, &params, &meters);
+        let tail = &buf[buf.len() - 48_000..];
+        let (l, r): (Vec<f32>, Vec<f32>) = tail.chunks(2).map(|f| (f[0], f[1])).unzip();
+        let ratio = rms(&r) / rms(&l);
+        assert!(ratio > 0.8, "droite / gauche = {ratio}");
+    }
+
+    #[test]
+    fn bass_boost_adds_harmonics() {
+        let run = |amount: f32| {
+            let params = Params::default();
+            params.bass_boost.set(amount);
+            params.agc.store(false, Ordering::Relaxed);
+            let meters = Meters::default();
+            let mut chain = RadioChain::new(48_000);
+            let mut buf = sine(48_000.0, 60.0, 0.3, 48_000);
+            chain.process_interleaved(&mut buf, &params, &meters);
+            // Énergie au-dessus de 150 Hz : uniquement des harmoniques.
+            let mut hp = Biquad::new(Coeffs::highpass(48_000.0, 150.0, BUTTERWORTH_Q));
+            let mut hp2 = Biquad::new(Coeffs::highpass(48_000.0, 150.0, BUTTERWORTH_Q));
+            let high: Vec<f32> = buf.chunks(2).map(|f| hp2.process(hp.process(f[0]))).collect();
+            rms(&high[24_000..])
+        };
+        assert!(run(1.0) > run(0.0) * 3.0);
+    }
+
+    #[test]
     fn bypass_is_transparent() {
         let params = Params::default();
         params.radio_on.store(false, Ordering::Relaxed);
@@ -367,5 +480,27 @@ mod tests {
         let mut buf = input.clone();
         chain.process_interleaved(&mut buf, &params, &meters);
         assert!(buf.iter().zip(&input).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// `cargo test --release bench_realtime -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_realtime() {
+        let params = Params::default();
+        let meters = Meters::default();
+        let mut chain = RadioChain::new(48_000);
+        let seconds = 20;
+        let mut buf: Vec<f32> = (0..48_000 * seconds * 2).map(|i| ((i as f32) * 0.01).sin() * 0.5).collect();
+        let start = std::time::Instant::now();
+        for block in buf.chunks_mut(960) {
+            chain.process_interleaved(block, &params, &meters);
+        }
+        let used = start.elapsed().as_secs_f64();
+        println!("{seconds} s d'audio traitées en {used:.3} s → {:.1} % d'un cœur", used / seconds as f64 * 100.0);
     }
 }

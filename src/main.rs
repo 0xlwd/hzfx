@@ -5,10 +5,12 @@ mod audio;
 mod config;
 mod dsp;
 mod icon;
+mod media;
 mod params;
 mod platform;
 mod state;
 mod ui;
+mod updater;
 
 use std::sync::Arc;
 
@@ -21,7 +23,7 @@ fn native_options() -> eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Radio FX")
             .with_icon(Arc::new(eframe::egui::IconData { rgba, width: size, height: size }))
-            .with_inner_size([720.0, 800.0])
+            .with_inner_size([720.0, 820.0])
             .with_min_inner_size([720.0, 480.0])
             // Barre de titre dessinée par l'app ; fond transparent pour les coins arrondis.
             .with_decorations(false)
@@ -32,7 +34,20 @@ fn native_options() -> eframe::NativeOptions {
 
 fn main() {
     // Une seule instance : relancer l'exe ramène simplement la fenêtre existante.
-    if !platform::claim_single_instance() {
+    // Après une mise à jour, l'ancienne version est en train de quitter : on attend.
+    let updated = std::env::args().any(|a| a == "--updated");
+    let claimed = if updated {
+        (0..50).any(|_| {
+            let ok = platform::claim_single_instance(false);
+            if !ok {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            ok
+        })
+    } else {
+        platform::claim_single_instance(true)
+    };
+    if !claimed {
         return;
     }
     // `--tray` : lancé au démarrage de Windows, on reste dans la zone de notification.
