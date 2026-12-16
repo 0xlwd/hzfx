@@ -17,7 +17,7 @@ Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──�
 
 ## Télécharger l'exe
 
-Chaque push sur `main` compile l'app sur GitHub Actions. L'exe se trouve dans l'onglet **Actions**, dans l'artefact `radio-fx-windows` du dernier build.
+Chaque push sur `main` compile l'app sur GitHub Actions et met à jour la release **latest**. L'exe se trouve dans l'onglet **Releases** du repo.
 
 Pour compiler toi-même :
 
