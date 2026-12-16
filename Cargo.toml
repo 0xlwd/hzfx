@@ -1,0 +1,17 @@
+[package]
+name = "radio-fx"
+version = "0.1.0"
+edition = "2024"
+description = "Donne un son de radio FM à tout l'audio de Spotify (Windows)."
+
+[dependencies]
+cpal = "0.18"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }
+ringbuf = "0.6"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
