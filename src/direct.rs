@@ -1,0 +1,400 @@
+//! Capture directe du son de Spotify, sans câble virtuel (expérimental, Windows 10
+//! version 2004 et plus récent).
+//!
+//! Windows sait capturer le son d'une seule application (« process loopback »).
+//! Mais Spotify continue de jouer dans le casque, et on entendrait l'original par-
+//! dessus la version radio. Couper Spotify dans le mélangeur ne marche pas : la
+//! capture se fait après le volume de l'application, elle serait muette aussi.
+//!
+//! On baisse donc le volume de Spotify dans le mélangeur à −60 dB (inaudible sous
+//! la version radio) et on remonte la capture d'autant : le calcul se fait en
+//! flottant, donc sans perte. Le volume d'origine est noté dans un fichier pour
+//! être remis même si l'app plante.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use windows::core::{Interface, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::{
+    eConsole, eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient,
+    IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
+};
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, BLOB, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Variant::VT_BLOB;
+
+/// Fréquence de la capture (Windows convertit depuis celle de Spotify).
+pub const RATE: u32 = 48_000;
+/// Volume donné à Spotify dans le mélangeur : −60 dB.
+const QUIET_LEVEL: f32 = 0.001;
+
+/// État affiché dans les réglages (et utile pour les retours de test).
+#[derive(Clone, Debug, Default)]
+pub struct DirectStatus {
+    pub text: String,
+    /// Crête de la capture brute (avant compensation), en dBFS.
+    pub raw_peak_db: f32,
+    pub capturing: bool,
+}
+
+/// Capture en cours. L'arrêter (drop) remet le volume de Spotify.
+pub struct DirectCapture {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    pub status: Arc<Mutex<DirectStatus>>,
+}
+
+impl Drop for DirectCapture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Démarre la capture. `on_audio` reçoit des blocs stéréo entrelacés à `RATE`.
+/// `failed` passe à true si Spotify se ferme ou si la capture casse (le moteur se
+/// relance alors tout seul).
+pub fn start(mut on_audio: Box<dyn FnMut(&[f32]) + Send>, failed: Arc<AtomicBool>) -> DirectCapture {
+    let stop = Arc::new(AtomicBool::new(false));
+    let status = Arc::new(Mutex::new(DirectStatus { text: "Starting…".into(), raw_peak_db: -120.0, capturing: false }));
+    let (thread_stop, thread_status) = (stop.clone(), status.clone());
+    let thread = std::thread::Builder::new()
+        .name("spotify-capture".into())
+        .spawn(move || {
+            // SAFETY : COM initialisé pour ce thread, libéré à la fin.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let result = run(&mut *on_audio, &thread_stop, &thread_status);
+            restore_spotify_volume();
+            if let Err(e) = result {
+                set_status(&thread_status, |s| {
+                    s.text = e;
+                    s.capturing = false;
+                });
+                failed.store(true, Ordering::Relaxed);
+            }
+            unsafe { CoUninitialize() };
+        })
+        .ok();
+    DirectCapture { stop, thread, status }
+}
+
+fn set_status(status: &Mutex<DirectStatus>, f: impl FnOnce(&mut DirectStatus)) {
+    if let Ok(mut s) = status.lock() {
+        f(&mut s);
+    }
+}
+
+fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<DirectStatus>) -> Result<(), String> {
+    // 1. Attendre Spotify.
+    let root = loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if let Some(root) = spotify_processes().root {
+            break root;
+        }
+        set_status(status, |s| s.text = "Waiting for Spotify…".into());
+        std::thread::sleep(Duration::from_millis(1_000));
+    };
+
+    // 2. Ouvrir la capture de son arbre de processus.
+    // SAFETY : appels COM / Win32 sur des objets qu'on vient de créer.
+    let (client, format_float) = unsafe { open_loopback(root) }?;
+    let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| format!("Capture service: {e}"))?;
+    let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(|e| e.to_string())?;
+    let _event_guard = HandleGuard(event);
+    unsafe { client.SetEventHandle(event) }.map_err(|e| format!("Capture event: {e}"))?;
+    unsafe { client.Start() }.map_err(|e| format!("Capture start: {e}"))?;
+
+    // 3. Boucle de capture. Toutes les secondes : Spotify toujours là, volume
+    // toujours baissé (une nouvelle session peut apparaître), état affiché.
+    let gain = 1.0 / QUIET_LEVEL;
+    let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
+    let mut peak = 0f32;
+    let mut last_check = Instant::now() - Duration::from_secs(10);
+    while !stop.load(Ordering::Relaxed) {
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = Instant::now();
+            let procs = spotify_processes();
+            if !procs.pids.contains(&root) {
+                unsafe { client.Stop() }.ok();
+                return Err("Spotify was closed. Waiting for it to come back…".into());
+            }
+            let lowered = lower_spotify_volume(&procs.pids);
+            let peak_db = 20.0 * peak.max(1e-9).log10();
+            set_status(status, |s| {
+                s.capturing = true;
+                s.raw_peak_db = peak_db;
+                s.text = match lowered {
+                    0 => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
+                    _ => "Capturing Spotify, lowered to −60 dB in the Windows mixer.".into(),
+                };
+            });
+            peak = 0.0;
+        }
+
+        // SAFETY : attente bornée sur notre propre événement.
+        if unsafe { WaitForSingleObject(event, 100) } != WAIT_OBJECT_0 {
+            continue;
+        }
+        loop {
+            let frames_ready = unsafe { capture.GetNextPacketSize() }.map_err(|e| format!("Capture: {e}"))?;
+            if frames_ready == 0 {
+                break;
+            }
+            let mut data = std::ptr::null_mut();
+            let mut frames = 0u32;
+            let mut flags = 0u32;
+            unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }.map_err(|e| format!("Capture: {e}"))?;
+            buf.clear();
+            let n = frames as usize * 2;
+            if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                buf.resize(n, 0.0);
+            } else if format_float {
+                // SAFETY : Windows garantit `frames` trames stéréo f32 à cette adresse
+                // jusqu'à ReleaseBuffer.
+                let samples = unsafe { std::slice::from_raw_parts(data as *const f32, n) };
+                buf.extend_from_slice(samples);
+            } else {
+                // SAFETY : idem, en entiers 16 bits.
+                let samples = unsafe { std::slice::from_raw_parts(data as *const i16, n) };
+                buf.extend(samples.iter().map(|&s| s as f32 / 32_768.0));
+            }
+            unsafe { capture.ReleaseBuffer(frames) }.map_err(|e| format!("Capture: {e}"))?;
+            for s in &mut buf {
+                peak = peak.max(s.abs());
+                *s *= gain;
+            }
+            on_audio(&buf);
+        }
+    }
+    unsafe { client.Stop() }.ok();
+    Ok(())
+}
+
+struct HandleGuard(HANDLE);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        // SAFETY : handle créé par nous, fermé une seule fois.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Active un IAudioClient de capture du processus `pid` (et de ses enfants).
+///
+/// # Safety
+/// Appels COM ; le thread doit avoir initialisé COM.
+unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
+    #[windows::core::implement(IActivateAudioInterfaceCompletionHandler)]
+    struct Handler(std::sync::mpsc::Sender<()>);
+
+    impl IActivateAudioInterfaceCompletionHandler_Impl for Handler_Impl {
+        fn ActivateCompleted(&self, _op: windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> {
+            let _ = self.0.send(());
+            Ok(())
+        }
+    }
+
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: pid,
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+    let prop = PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_BLOB,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: PROPVARIANT_0_0_0 {
+                    blob: BLOB {
+                        cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                        pBlobData: &mut params as *mut _ as *mut u8,
+                    },
+                },
+            }),
+        },
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handler: IActivateAudioInterfaceCompletionHandler = Handler(tx).into();
+    let operation = unsafe {
+        ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&prop), &handler)
+    }
+    .map_err(|e| format!("Direct capture unavailable (Windows 10 2004 or newer needed): {e}"))?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "Direct capture: no answer from Windows.".to_string())?;
+    let mut result = windows::core::HRESULT::default();
+    let mut iface: Option<windows::core::IUnknown> = None;
+    unsafe { operation.GetActivateResult(&mut result, &mut iface) }.map_err(|e| format!("Direct capture: {e}"))?;
+    result.ok().map_err(|e| format!("Direct capture: {e}"))?;
+    let client: IAudioClient = iface.ok_or("Direct capture: no audio client.")?.cast().map_err(|e| e.to_string())?;
+
+    // Flottant 32 bits d'abord, entiers 16 bits si Windows refuse.
+    let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+        | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    for float in [true, false] {
+        let bits: u16 = if float { 32 } else { 16 };
+        let format = WAVEFORMATEX {
+            wFormatTag: if float { 3 } else { 1 },
+            nChannels: 2,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * 2 * bits as u32 / 8,
+            nBlockAlign: 2 * bits / 8,
+            wBitsPerSample: bits,
+            cbSize: 0,
+        };
+        // 20 ms de tampon (unités de 100 ns).
+        if unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None) }.is_ok() {
+            return Ok((client, float));
+        }
+    }
+    Err("Direct capture: Windows refused the audio format.".into())
+}
+
+struct SpotifyProcesses {
+    pids: Vec<u32>,
+    /// Le processus principal (son parent n'est pas Spotify).
+    root: Option<u32>,
+}
+
+fn spotify_processes() -> SpotifyProcesses {
+    let mut all = Vec::new();
+    // SAFETY : instantané des processus, parcouru puis fermé.
+    unsafe {
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let _guard = HandleGuard(snapshot);
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
+            while ok {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("spotify.exe") {
+                    all.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                }
+                ok = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+        }
+    }
+    let pids: Vec<u32> = all.iter().map(|p| p.0).collect();
+    let root = all.iter().find(|(_, parent)| !pids.contains(parent)).map(|p| p.0);
+    SpotifyProcesses { pids, root }
+}
+
+/// Toutes les sessions audio de Spotify sur la sortie par défaut.
+fn spotify_volumes(pids: &[u32]) -> Vec<ISimpleAudioVolume> {
+    let mut out = Vec::new();
+    // SAFETY : appels COM classiques sur des objets fournis par Windows.
+    unsafe {
+        let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else { return out };
+        let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return out };
+        let Ok(sessions) = manager.GetSessionEnumerator() else { return out };
+        for i in 0..sessions.GetCount().unwrap_or(0) {
+            let Ok(control) = sessions.GetSession(i) else { continue };
+            let Ok(control2) = control.cast::<IAudioSessionControl2>() else { continue };
+            if control2.GetProcessId().is_ok_and(|pid| pids.contains(&pid))
+                && let Ok(volume) = control.cast::<ISimpleAudioVolume>()
+            {
+                out.push(volume);
+            }
+        }
+    }
+    out
+}
+
+/// Baisse Spotify à −60 dB (en notant son volume d'avant) ; renvoie le nombre de
+/// sessions concernées.
+fn lower_spotify_volume(pids: &[u32]) -> usize {
+    let volumes = spotify_volumes(pids);
+    for v in &volumes {
+        // SAFETY : interface valide obtenue juste avant.
+        unsafe {
+            let current = v.GetMasterVolume().unwrap_or(1.0);
+            let muted = v.GetMute().map(|m| m.as_bool()).unwrap_or(false);
+            // On note le volume d'origine une seule fois (pas notre −60 dB).
+            if restore_path().is_some_and(|p| !p.exists()) && (current - QUIET_LEVEL).abs() > 1e-4 {
+                save_restore(current, muted);
+            }
+            if (current - QUIET_LEVEL).abs() > 1e-5 {
+                let _ = v.SetMasterVolume(QUIET_LEVEL, std::ptr::null());
+            }
+            if muted {
+                let _ = v.SetMute(false, std::ptr::null());
+            }
+        }
+    }
+    volumes.len()
+}
+
+fn restore_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("RadioFX").join("spotify_volume.txt"))
+}
+
+fn save_restore(volume: f32, muted: bool) {
+    if let Some(p) = restore_path() {
+        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+        let _ = std::fs::write(p, format!("{volume} {muted}"));
+    }
+}
+
+/// Remet le volume de Spotify tel qu'il était avant la capture directe, si on
+/// l'avait baissé (fichier de sauvegarde présent). À appeler aussi au lancement :
+/// rattrape un arrêt brutal.
+pub fn restore_spotify_volume() {
+    let Some(path) = restore_path() else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let mut parts = text.split_whitespace();
+    let volume = parts.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.0, 1.0);
+    let muted = parts.next() == Some("true");
+    let pids = spotify_processes().pids;
+    let volumes = spotify_volumes(&pids);
+    for v in &volumes {
+        // SAFETY : interface valide.
+        unsafe {
+            let _ = v.SetMasterVolume(volume, std::ptr::null());
+            let _ = v.SetMute(muted, std::ptr::null());
+        }
+    }
+    // Spotify fermé (ou pas encore de son) : on garde le fichier pour réessayer.
+    if !volumes.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Un volume de Spotify reste-t-il à remettre ?
+pub fn restore_pending() -> bool {
+    restore_path().is_some_and(|p| p.exists())
+}
+
+/// Même chose depuis un thread qui n'a pas forcément initialisé COM.
+pub fn restore_spotify_volume_now() {
+    // SAFETY : COM initialisé puis libéré autour de l'appel.
+    unsafe {
+        let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        restore_spotify_volume();
+        if ok {
+            CoUninitialize();
+        }
+    }
+}

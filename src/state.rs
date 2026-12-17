@@ -62,6 +62,10 @@ pub struct Core {
     night_restore: Option<Tone>,
     night_active: Option<bool>,
     night_check: Option<Instant>,
+    /// Capture directe de Spotify au lieu du câble virtuel (Windows, expérimental).
+    pub direct: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    restore_check: Instant,
     saved: Config,
     dirty_since: Option<Instant>,
 }
@@ -105,6 +109,8 @@ impl Core {
             night_restore: saved.night_restore,
             night_active: None,
             night_check: None,
+            direct: cfg!(windows) && saved.direct_capture,
+            restore_check: Instant::now(),
             saved,
             dirty_since: None,
         };
@@ -112,10 +118,15 @@ impl Core {
             p.set_radio_checked(settings.radio_on);
         }
         platform::spawn_volume_watcher(core.params.clone());
+        // Un arrêt brutal pendant la capture directe a pu laisser Spotify très bas.
+        #[cfg(windows)]
+        if !core.direct {
+            crate::direct::restore_spotify_volume_now();
+        }
         core.params.user_eq.set(core.user_eq.clone());
         core.params.headphone.set(core.headphone.clone());
         core.refresh_devices();
-        if core.sel_in.is_some() && core.sel_out.is_some() {
+        if (core.sel_in.is_some() || core.direct) && core.sel_out.is_some() {
             core.start();
         }
         core
@@ -152,7 +163,7 @@ impl Core {
             .or_else(|| find(&self.outputs, &default_out))
             .or_else(|| self.outputs.iter().position(|d| !is_cable(&d.name)));
 
-        self.status = if self.sel_in.is_none() {
+        self.status = if self.sel_in.is_none() && !self.direct {
             if cfg!(target_os = "macos") {
                 "BlackHole not found. Install BlackHole 2ch (see the README).".into()
             } else {
@@ -165,16 +176,17 @@ impl Core {
 
     pub fn start(&mut self) {
         self.engine = None;
-        let (Some(i), Some(o)) = (self.sel_in, self.sel_out) else {
+        let input = match self.sel_in {
+            #[cfg(windows)]
+            _ if self.direct => Some(audio::Input::Spotify),
+            Some(i) => Some(audio::Input::Device(&self.inputs[i].device)),
+            None => None,
+        };
+        let (Some(input), Some(o)) = (input, self.sel_out) else {
             self.status = "Pick an input and an output.".into();
             return;
         };
-        match audio::start(
-            &self.inputs[i].device,
-            &self.outputs[o].device,
-            self.params.clone(),
-            self.meters.clone(),
-        ) {
+        match audio::start(input, &self.outputs[o].device, self.params.clone(), self.meters.clone()) {
             Ok(engine) => {
                 self.status = String::new();
                 self.engine = Some(engine);
@@ -211,6 +223,15 @@ impl Core {
             self.last_default_check = now;
             self.follow_default_output();
         }
+        // Volume de Spotify à remettre (capture directe arrêtée, ou Spotify qui
+        // n'était pas lancé au moment de l'arrêt).
+        #[cfg(windows)]
+        if !self.direct && now.duration_since(self.restore_check) >= Duration::from_secs(5) {
+            self.restore_check = now;
+            if crate::direct::restore_pending() {
+                crate::direct::restore_spotify_volume_now();
+            }
+        }
         if self.night_check.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(15)) {
             self.night_check = Some(now);
             self.update_night_mode();
@@ -243,6 +264,20 @@ impl Core {
             }
         }
         self.night_active = Some(in_window);
+    }
+
+    /// Passe de la capture directe de Spotify au câble virtuel, ou l'inverse.
+    pub fn set_direct(&mut self, on: bool) {
+        self.direct = on && cfg!(windows);
+        self.engine = None;
+        self.start();
+    }
+
+    /// État de la capture directe, à afficher.
+    #[cfg(windows)]
+    pub fn direct_status(&self) -> Option<crate::direct::DirectStatus> {
+        let capture = self.engine.as_ref()?.direct.as_ref()?;
+        capture.status.lock().ok().map(|s| s.clone())
     }
 
     /// À appeler quand on change les réglages du mode nuit : réévalue tout de suite.
@@ -433,6 +468,7 @@ impl Core {
             per_output: self.per_output,
             profiles: self.profiles.clone(),
             night_restore: self.night_restore,
+            direct_capture: self.direct,
         }
     }
 

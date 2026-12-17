@@ -2257,6 +2257,7 @@ dependencies = [
  "tray-icon",
  "window-vibrancy",
  "windows",
+ "windows-core",
  "windows-sys 0.101.0",
  "winreg",
  "winresource",

@@ -17,6 +17,12 @@ Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──�
 
 The cable and the output can run at different sample rates (44.1 / 48 kHz…): Radio FX converts between them.
 
+## Experimental: without VB-CABLE (Windows)
+
+The `direct-capture` branch captures Spotify's sound directly, with no virtual cable (Windows 10 version 2004 or newer). Download `radio-fx.exe` from the **experimental** release, then in **Settings > Input** pick **Spotify (direct, experimental)**.
+
+Windows can only capture an app's sound *after* its volume in the mixer, and Spotify keeps playing in your headphones. So Radio FX lowers Spotify to −60 dB in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider stays at the bottom: use the Windows volume. Its previous volume comes back when you switch back to the cable, quit, or relaunch after a crash.
+
 ## Install on Mac
 
 1. Install **BlackHole 2ch** (free): `brew install blackhole-2ch`, or from [existential.audio/blackhole](https://existential.audio/blackhole/).

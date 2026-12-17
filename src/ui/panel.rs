@@ -509,14 +509,29 @@ impl RadioApp<'_> {
         let width = ui.available_width();
         let mut restart = false;
         let mut new_output = None;
+        let mut switch_direct = None;
         section_title(ui, "Audio");
         egui::Grid::new("devices").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
             let core = &mut *self.core;
             ui.add(egui::Label::new(egui::RichText::new("Input").color(MUTED)).extend());
-            let current = core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone());
+            let current = if core.direct {
+                DIRECT_LABEL.to_string()
+            } else {
+                core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone())
+            };
             egui::ComboBox::from_id_salt("input").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
+                if cfg!(windows) && ui.selectable_label(core.direct, DIRECT_LABEL).clicked() && !core.direct {
+                    switch_direct = Some(true);
+                }
                 for (i, d) in core.inputs.iter().enumerate() {
-                    restart |= ui.selectable_value(&mut core.sel_in, Some(i), &d.name).changed();
+                    if ui.selectable_label(!core.direct && core.sel_in == Some(i), &d.name).clicked() {
+                        core.sel_in = Some(i);
+                        if core.direct {
+                            switch_direct = Some(false);
+                        } else {
+                            restart = true;
+                        }
+                    }
                 }
             });
             ui.end_row();
@@ -533,6 +548,27 @@ impl RadioApp<'_> {
         });
         if let Some(i) = new_output {
             self.core.switch_output(i);
+        }
+        if let Some(on) = switch_direct {
+            self.core.set_direct(on);
+        }
+        #[cfg(windows)]
+        if self.core.direct {
+            match self.core.direct_status() {
+                Some(st) => {
+                    note(ui, &st.text);
+                    if st.capturing {
+                        note(ui, &format!("Raw capture peak: {:.0} dBFS (before the +60 dB compensation)", st.raw_peak_db));
+                    }
+                }
+                None => note(ui, "Direct capture is off (the sound is stopped)."),
+            }
+            note(
+                ui,
+                "Experimental. Set Spotify back to the default output in the Windows sound settings. \
+                 Radio FX lowers Spotify to −60 dB in the volume mixer and compensates: use the Windows \
+                 volume, not Spotify's slider.",
+            );
         }
         if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
             self.core.refresh_devices();
@@ -653,7 +689,8 @@ impl RadioApp<'_> {
             UpdateState::Unavailable(e) => format!("updates unavailable: {e}"),
             UpdateState::Failed(e) => format!("update failed: {e}"),
         };
-        note(ui, &format!("{} · {update_text}", updater::short_commit()));
+        let channel = if updater::CHANNEL == "latest" { String::new() } else { format!(" · {} build", updater::CHANNEL) };
+        note(ui, &format!("{}{channel} · {update_text}", updater::short_commit()));
         if pill_button(ui, "Quit Radio FX", 150.0, false).clicked() {
             self.core.quit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -690,3 +727,6 @@ fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Gal
 fn hour_value(h: &mut u8) -> egui::DragValue<'_> {
     egui::DragValue::new(h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{:02}:00", v as u8))
 }
+
+/// Nom de l'entrée « capture directe » dans la liste.
+const DIRECT_LABEL: &str = "Spotify (direct, experimental)";

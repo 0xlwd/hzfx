@@ -2,12 +2,17 @@ name: Build Windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, direct-capture]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  # Release publiée et suivie par les mises à jour de l'app : « latest » pour main,
+  # « experimental » pour la branche de test (capture directe de Spotify).
+  RADIO_FX_CHANNEL: ${{ github.ref_name == 'main' && 'latest' || 'experimental' }}
 
 jobs:
   windows:
@@ -19,25 +24,32 @@ jobs:
       - run: cargo test
       - run: cargo build --release
 
-      # L'exe est publié dans une release « latest » plutôt qu'en artefact :
-      # les fichiers de release ne comptent pas dans le quota de stockage d'Actions.
-      - name: Publier la release latest
+      # L'exe est publié dans une release plutôt qu'en artefact : les fichiers de
+      # release ne comptent pas dans le quota de stockage d'Actions.
+      - name: Publier la release
         if: github.event_name != 'pull_request'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git tag -f latest
-          git push -f origin latest
-          gh release view latest >/dev/null 2>&1 || \
-            gh release create latest --title "Dernier build" --notes "Build automatique de la branche main." --prerelease
-          gh release upload latest target/release/radio-fx.exe --clobber
+          git tag -f "$RADIO_FX_CHANNEL"
+          git push -f origin "$RADIO_FX_CHANNEL"
+          if [ "$RADIO_FX_CHANNEL" = latest ]; then
+            title="Dernier build"
+          else
+            title="Experimental: Spotify without VB-CABLE"
+          fi
+          gh release view "$RADIO_FX_CHANNEL" >/dev/null 2>&1 || \
+            gh release create "$RADIO_FX_CHANNEL" --title "$title" --notes "Build automatique." --prerelease
+          gh release upload "$RADIO_FX_CHANNEL" target/release/radio-fx.exe --clobber
           # Le commit dans les notes permet à l'app de savoir si elle est à jour.
-          gh release edit latest --notes "commit: $GITHUB_SHA"
+          gh release edit "$RADIO_FX_CHANNEL" --notes "commit: $GITHUB_SHA"
 
   macos:
-    # Après Windows : c'est ce job qui crée la release « latest ».
+    # Après Windows : c'est ce job qui crée la release « latest ». Pas de build
+    # Mac pour la branche expérimentale (la capture directe est propre à Windows).
     needs: windows
+    if: github.ref_name == 'main' || github.event_name == 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5

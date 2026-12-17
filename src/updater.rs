@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 /// Commit de ce build (voir build.rs).
 pub const COMMIT: &str = env!("RADIO_FX_COMMIT");
+/// Release suivie : « latest » (branche main) ou « experimental ».
+pub const CHANNEL: &str = env!("RADIO_FX_CHANNEL");
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -110,7 +112,7 @@ mod imp {
     use std::path::PathBuf;
     use std::process::Command;
 
-    const API: &str = "https://api.github.com/repos/0xlwd/radio-fx/releases/tags/latest";
+    const API: &str = concat!("https://api.github.com/repos/0xlwd/radio-fx/releases/tags/", env!("RADIO_FX_CHANNEL"));
     /// Empêche curl d'ouvrir une console.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

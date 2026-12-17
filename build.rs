@@ -18,6 +18,10 @@ fn main() {
         .unwrap_or_else(|| "dev".into());
     println!("cargo:rustc-env=RADIO_FX_COMMIT={commit}");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    // Release suivie par les mises à jour : « latest » (main) ou « experimental ».
+    let channel = std::env::var("RADIO_FX_CHANNEL").unwrap_or_else(|_| "latest".into());
+    println!("cargo:rustc-env=RADIO_FX_CHANNEL={channel}");
+    println!("cargo:rerun-if-env-changed=RADIO_FX_CHANNEL");
     println!("cargo:rerun-if-changed=assets/icon.ico");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

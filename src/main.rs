@@ -4,6 +4,8 @@
 mod apo;
 mod audio;
 mod config;
+#[cfg(windows)]
+mod direct;
 mod dsp;
 mod icon;
 mod lyrics;
