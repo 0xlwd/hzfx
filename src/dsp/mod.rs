@@ -731,6 +731,10 @@ mod bench {
     #[ignore]
     fn bench_realtime() {
         let params = Params::default();
+        // Pire cas réaliste : correction casque avec GraphicEQ (≈ 73 filtres).
+        let text = "Preamp: -6 dB\nGraphicEQ: 20 12; 40 16; 50 4; 100 0; 2000 6; 2800 -4; 3000 0; 10000 3; 11300 -2\n".to_string()
+            + &"Filter: ON PK Fc 1000 Hz Gain 2 dB Q 2\n".repeat(10);
+        params.headphone.set(crate::apo::import_text(&text).set);
         let meters = Meters::default();
         let mut chain = RadioChain::new(48_000);
         let seconds = 20;

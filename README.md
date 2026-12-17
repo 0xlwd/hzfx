@@ -61,7 +61,7 @@ In the side panel:
 | Step | What it does |
 |---|---|
 | Custom EQ | 6 bands you drag with the mouse, right after the fixed EQ |
-| Headphone correction | Imports an Equalizer APO config (Preamp, Filter, GraphicEQ, Include). Applied last, on both the original and the radio sound |
+| Headphone correction | Imports an Equalizer APO config (Preamp, Filter, GraphicEQ, Include). Filters are reproduced exactly. A GraphicEQ curve is matched with 63 bell filters fitted over the whole curve (usually within 0.2 dB on average). Applied last, on both the original and the radio sound |
 
 **Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 

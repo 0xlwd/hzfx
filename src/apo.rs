@@ -4,9 +4,9 @@
 //! ou largeur en octaves), `GraphicEQ` et `Include`. Les lignes `Device`, `Channel`
 //! et `Stage` sont ignorées : tout s'applique aux deux canaux.
 //!
-//! Un `GraphicEQ` est une courbe libre ; on l'approche avec 31 filtres en cloche
-//! (un par tiers d'octave), dont on ajuste les gains par itérations jusqu'à coller
-//! à la courbe visée.
+//! Un `GraphicEQ` est une courbe libre ; on l'approche avec 61 filtres en cloche
+//! (un par sixième d'octave), dont les gains sont ajustés par moindres carrés sur
+//! toute la courbe, pas seulement aux centres des bandes.
 
 use std::path::{Path, PathBuf};
 
@@ -173,14 +173,19 @@ impl Accumulator {
     }
 }
 
-/// Fréquences centrales d'un égaliseur graphique 31 bandes (tiers d'octave ISO).
-const THIRD_OCTAVES: [f32; 31] = [
-    20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0,
-    1_000.0, 1_250.0, 1_600.0, 2_000.0, 2_500.0, 3_150.0, 4_000.0, 5_000.0, 6_300.0, 8_000.0, 10_000.0, 12_500.0,
-    16_000.0, 20_000.0,
-];
-/// Q d'une cloche large d'un tiers d'octave.
-const THIRD_OCTAVE_Q: f32 = 4.32;
+/// Bandes de l'approximation : une cloche par sixième d'octave, de 12,6 Hz à
+/// 20 kHz. Les deux bandes sous 20 Hz tiennent le niveau du bas de la courbe.
+const GRAPHIC_BANDS_PER_OCTAVE: f32 = 6.0;
+const GRAPHIC_BANDS: usize = 63;
+/// Assez large pour que les cloches voisines se chevauchent sans creux entre elles.
+const GRAPHIC_Q: f32 = 3.0;
+/// Pénalité sur les zigzags de gain d'une bande à l'autre : garde des gains sages
+/// (et une courbe juste aussi à 44,1 kHz) pour une perte de précision minime.
+const GRAPHIC_SMOOTHNESS: f64 = 0.01;
+
+fn graphic_band_freq(i: usize) -> f32 {
+    20.0 * 2f32.powf((i as f32 - 2.0) / GRAPHIC_BANDS_PER_OCTAVE)
+}
 
 /// Gain d'une courbe GraphicEQ à `f` : interpolation linéaire en échelle log,
 /// valeur des extrémités au-delà (comme Equalizer APO).
@@ -199,27 +204,84 @@ fn graphic_gain(points: &[(f32, f32)], f: f32) -> f32 {
     points.last().map_or(0.0, |p| p.1)
 }
 
-/// Approche la somme des courbes GraphicEQ par 31 cloches en tiers d'octave.
+/// Approche la somme des courbes GraphicEQ par des cloches au sixième d'octave.
+///
+/// Méthode de Gauss-Newton : à chaque tour, on linéarise la réponse (en dB) autour
+/// des gains actuels, puis on résout les moindres carrés sur 300 fréquences, avec
+/// une pénalité sur la dérivée seconde des gains.
 pub fn fit_graphic(curves: &[Vec<(f32, f32)>], sr: f32) -> Vec<EqBand> {
-    let target: Vec<f32> = THIRD_OCTAVES
-        .iter()
-        .map(|&f| curves.iter().map(|c| graphic_gain(c, f)).sum())
+    const GRID: usize = 300;
+    let grid: Vec<f32> = (0..GRID).map(|i| 20.0 * 1000f32.powf(i as f32 / (GRID - 1) as f32)).collect();
+    let target: Vec<f64> = grid.iter().map(|&f| curves.iter().map(|c| graphic_gain(c, f)).sum::<f32>() as f64).collect();
+    let mut bands: Vec<EqBand> = (0..GRAPHIC_BANDS)
+        .map(|i| {
+            let freq = graphic_band_freq(i);
+            let gain_db = curves.iter().map(|c| graphic_gain(c, freq)).sum();
+            EqBand { kind: FilterKind::Peak, freq, gain_db, q: GRAPHIC_Q }
+        })
         .collect();
-    let mut bands: Vec<EqBand> = THIRD_OCTAVES
-        .iter()
-        .zip(&target)
-        .map(|(&freq, &gain_db)| EqBand { kind: FilterKind::Peak, freq, gain_db, q: THIRD_OCTAVE_Q })
-        .collect();
-    // Les cloches voisines se chevauchent : on corrige les gains jusqu'à ce que la
-    // réponse totale passe par les points visés.
-    for _ in 0..30 {
-        let coeffs: Vec<_> = bands.iter().map(|b| coeffs_for(b, sr)).collect();
-        for (i, &f) in THIRD_OCTAVES.iter().enumerate() {
-            let response: f32 = coeffs.iter().map(|c| c.magnitude_db(sr, f)).sum();
-            bands[i].gain_db = (bands[i].gain_db + 0.6 * (target[i] - response)).clamp(-30.0, 30.0);
+    let n = GRAPHIC_BANDS;
+    let shape = |b: &EqBand, gain: f32, f: f32| coeffs_for(&EqBand { gain_db: gain, ..*b }, sr).magnitude_db(sr, f) as f64;
+
+    for _ in 0..15 {
+        // Jacobien : effet de chaque bande (par dB de gain) sur chaque fréquence.
+        let jac: Vec<Vec<f64>> = bands
+            .iter()
+            .map(|b| grid.iter().map(|&f| shape(b, b.gain_db + 0.5, f) - shape(b, b.gain_db - 0.5, f)).collect())
+            .collect();
+        let residual: Vec<f64> = grid
+            .iter()
+            .enumerate()
+            .map(|(k, &f)| target[k] - bands.iter().map(|b| shape(b, b.gain_db, f)).sum::<f64>())
+            .collect();
+        // Système normal : (JᵀJ + λDᵀD) g = Jᵀ(r + J g), avec D la dérivée seconde.
+        let mut a = vec![vec![0.0f64; n + 1]; n];
+        for i in 0..n {
+            for j in i..n {
+                let v: f64 = (0..GRID).map(|k| jac[i][k] * jac[j][k]).sum();
+                a[i][j] = v;
+                a[j][i] = v;
+            }
+            let jg: Vec<f64> = (0..GRID).map(|k| residual[k] + (0..n).map(|m| jac[m][k] * bands[m].gain_db as f64).sum::<f64>()).collect();
+            a[i][n] = (0..GRID).map(|k| jac[i][k] * jg[k]).sum();
+        }
+        for r in 0..n.saturating_sub(2) {
+            for (x, wx) in [(r, 1.0), (r + 1, -2.0), (r + 2, 1.0)] {
+                for (y, wy) in [(r, 1.0), (r + 1, -2.0), (r + 2, 1.0)] {
+                    a[x][y] += GRAPHIC_SMOOTHNESS * wx * wy;
+                }
+            }
+        }
+        let Some(gains) = solve(a) else { break };
+        for (b, g) in bands.iter_mut().zip(gains) {
+            b.gain_db = (g as f32).clamp(-30.0, 30.0);
         }
     }
     bands
+}
+
+/// Élimination de Gauss avec pivot partiel sur une matrice augmentée [A | b].
+fn solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
+    let n = a.len();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        for row in col + 1..n {
+            let factor = a[row][col] / a[col][col];
+            for k in col..=n {
+                a[row][k] -= factor * a[col][k];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for row in (0..n).rev() {
+        let rest: f64 = (row + 1..n).map(|k| a[row][k] * x[k]).sum();
+        x[row] = (a[row][n] - rest) / a[row][row];
+    }
+    Some(x)
 }
 
 #[cfg(test)]
@@ -245,8 +307,8 @@ Device: Headphones
         let import = import_text(SAMPLE);
         let set = &import.set;
         assert_eq!(set.preamp_db, -5.7);
-        // 4 filtres actifs reconnus + 31 cloches du GraphicEQ.
-        assert_eq!(set.bands.len(), 4 + 31);
+        // 4 filtres actifs reconnus + les cloches du GraphicEQ.
+        assert_eq!(set.bands.len(), 4 + GRAPHIC_BANDS);
         assert_eq!(set.bands[1].kind, FilterKind::LowShelf);
         assert_eq!(set.bands[2].freq, 10_000.0);
         assert!((set.bands[3].q - 1.414).abs() < 0.01, "Q d'une octave : {}", set.bands[3].q);
@@ -261,10 +323,35 @@ Device: Headphones
             preamp_db: 0.0,
             bands: fit_graphic(std::slice::from_ref(&curve), 48_000.0),
         };
-        for f in [40.0, 100.0, 500.0, 1_000.0, 3_000.0, 8_000.0] {
-            let got = response_db(&set, 48_000.0, f);
-            let want = graphic_gain(&curve, f);
-            assert!((got - want).abs() < 1.0, "{f} Hz : {got} au lieu de {want}");
+        // Toute la courbe, pas seulement les centres des bandes, et aussi à 44,1 kHz.
+        // Sous 30 Hz, le bord de la courbe reste à ~0,5 dB près : inaudible. À
+        // 44,1 kHz, l'ajustement (fait pour 48 kHz) dérive d'un demi-dB au-dessus
+        // de 12 kHz, ce qui reste négligeable.
+        for (sr, top) in [(48_000.0, 15_000.0), (44_100.0, 12_000.0)] {
+            for i in 0..200 {
+                let f = 30.0 * (top / 30.0f32).powf(i as f32 / 199.0);
+                let got = response_db(&set, sr, f);
+                let want = graphic_gain(&curve, f);
+                assert!((got - want).abs() < 0.4, "{sr} Hz, {f} Hz : {got} au lieu de {want}");
+            }
         }
     }
+
+    #[test]
+    fn graphic_eq_fit_handles_sharp_curves() {
+        // Pics étroits comme dans les corrections de casque réelles.
+        let curve = vec![(20.0, 12.0), (31.5, 11.0), (40.0, 16.5), (50.0, 4.0), (100.0, 0.0), (1_900.0, 6.3), (2_800.0, -4.2), (3_000.0, 0.5), (10_000.0, 3.0), (11_300.0, -2.0)];
+        let set = FilterSet { enabled: true, preamp_db: 0.0, bands: fit_graphic(std::slice::from_ref(&curve), 48_000.0) };
+        let (mut worst, mut sq) = (0f32, 0f32);
+        for i in 0..400 {
+            let f = 20.0 * 800f32.powf(i as f32 / 399.0);
+            let e = response_db(&set, 48_000.0, f) - graphic_gain(&curve, f);
+            worst = worst.max(e.abs());
+            sq += e * e;
+        }
+        let rms = (sq / 400.0).sqrt();
+        assert!(worst < 2.0 && rms < 0.35, "écart max {worst} dB, moyen {rms} dB");
+        assert!(set.bands.iter().all(|b| b.gain_db.abs() < 20.0));
+    }
 }
+

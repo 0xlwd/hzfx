@@ -34,7 +34,7 @@ impl Default for AtomicF32 {
 /// Nombre de bandes de l'analyseur de spectre.
 pub const SPECTRUM_BANDS: usize = 32;
 /// Nombre maximal de filtres par banc (EQ ou correction casque).
-pub const MAX_FILTERS: usize = 64;
+pub const MAX_FILTERS: usize = 128;
 
 // --- Bancs de filtres (EQ perso, correction casque) -------------------------------
 
