@@ -65,7 +65,17 @@ In the side panel:
 
 **Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 
-Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks).
+Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
+
+Three stations, next to the title of the Processing card:
+
+| Station | Sound |
+|---|---|
+| **FM** | Full band, stereo |
+| **AM** | Mono, 120 Hz to 4.5 kHz |
+| **Vintage** | Mono, 300 Hz to 3 kHz, mids forward, like a small tube radio |
+
+**Crossfeed** (in the Phones tab): each ear also gets a little of the other channel, filtered in the bass, like with speakers (bs2b method, 700 Hz / 4.5 dB). Less tiring on long sessions and on old, very wide stereo mixes. It's saved per output, so it can stay on for headphones and off for speakers.
 
 **Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
 
@@ -87,6 +97,7 @@ Drag the knobs up and down. **Shift** gives fine control, and a **double-click**
 - Pick the **accent color** in **Settings**.
 - **Closing the window** keeps Radio FX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click for the menu.
 - **Ctrl + Alt + R** switches between Original and Radio, even with the window closed.
+- Hovering the taskbar icon shows **previous / play / next** buttons under the window preview (Windows).
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
 - Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac).
 - Running the exe while it's already running just reopens the window.
@@ -117,19 +128,20 @@ src/
 ├── lyrics.rs      Synced lyrics (LRCLIB)
 ├── apo.rs         Equalizer APO config import
 ├── updater.rs     Updates from the GitHub release
-├── icon.rs        Icon drawn by code
+├── icon.rs        App icon and playback glyphs drawn by code
 └── dsp/
     ├── mod.rs         Radio chain + spectrum analyzer
     ├── biquad.rs      Filters (RBJ cookbook)
     ├── dynamics.rs    AGC, compressor, clipper, limiter
     ├── filters.rs     Filter banks (EQ, headphones), LUFS meter
+    ├── character.rs   Stations (FM, AM, vintage) and crossfeed
     └── resampler.rs   Variable-ratio resampler (Hermite)
 build.rs           Exe icon and metadata, build commit
 assets/            Icons (regenerate with `cargo test export_icon -- --ignored`) and fonts
 packaging/macos/   Info.plist and .app build script
 ```
 
-The only `unsafe` blocks are Win32 and COM calls in `platform.rs` (single instance, tray message loop, system volume) and `media.rs` (WinRT setup), each with a comment.
+The only `unsafe` blocks are system calls in `platform.rs` (single instance, tray message loop, system volume, taskbar buttons, local time) and `media.rs` (WinRT setup), each with a comment.
 
 `RADIO_FX_DEMO=1` animates the meters without audio, which helps when working on the interface.
 

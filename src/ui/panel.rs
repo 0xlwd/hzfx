@@ -117,8 +117,8 @@ impl RadioApp<'_> {
         if self.core.headphone.bands.is_empty() {
             section_title(ui, "Headphone correction");
             ui.label(egui::RichText::new(
-                "Importe la correction de ton casque depuis Equalizer APO. Elle s'applique à la toute fin, \
-                 sur l'original comme sur la version radio.",
+                "Import your headphone correction from Equalizer APO. It's applied at the very end, \
+                 to both the original and the radio sound.",
             ).color(TEXT));
             if let Some(path) = &default_apo
                 && pill_button(ui, "Import from Equalizer APO", 230.0, true).clicked() {
@@ -172,6 +172,20 @@ impl RadioApp<'_> {
                     }
                 });
         }
+        ui.add_space(10.0);
+        section_title(ui, "Crossfeed");
+        ui.horizontal(|ui| {
+            let mut s = self.core.settings;
+            if toggle(ui, "crossfeed", &mut s.crossfeed) {
+                self.core.set_settings(s);
+            }
+            ui.label(egui::RichText::new("Crossfeed").color(TEXT));
+        });
+        note(
+            ui,
+            "Each ear also gets a little of the other channel, like with speakers. Less tiring on long \
+             sessions and on old, very wide stereo mixes.",
+        );
     }
 
     fn tab_presets(&mut self, ui: &mut egui::Ui) {
@@ -377,8 +391,8 @@ impl RadioApp<'_> {
         section_title(ui, "Blind test");
         let Some(test) = &self.blind else {
             ui.label(egui::RichText::new(
-                "Écoute A et B, puis dis lequel tu préfères. L'un est l'original, l'autre la version radio, \
-                 dans un ordre tiré au hasard, et au même volume perçu.",
+                "Listen to A and B, then pick the one you prefer. One is the original, the other the radio \
+                 version, in random order and at the same perceived volume.",
             ).color(TEXT));
             note(ui, &format!("{BLIND_ROUNDS} rounds. Play a song before you start."));
             if !self.core.running() && !self.demo {
@@ -576,6 +590,29 @@ impl RadioApp<'_> {
         }
 
         ui.add_space(6.0);
+        section_title(ui, "Night");
+        ui.horizontal(|ui| {
+            let mut s = self.core.settings;
+            if toggle(ui, "night_auto", &mut s.night_auto) {
+                self.core.set_settings(s);
+                self.core.night_settings_changed();
+            }
+            ui.label(egui::RichText::new("Night preset at night").color(TEXT));
+        });
+        ui.horizontal(|ui| {
+            let mut s = self.core.settings;
+            ui.label(egui::RichText::new("From").color(MUTED));
+            let a = ui.add_enabled(s.night_auto, hour_value(&mut s.night_start));
+            ui.label(egui::RichText::new("to").color(MUTED));
+            let b = ui.add_enabled(s.night_auto, hour_value(&mut s.night_end));
+            if a.changed() || b.changed() {
+                self.core.set_settings(s);
+                self.core.night_settings_changed();
+            }
+        });
+        note(ui, "Switches to the Night preset in this time range, then back to your preset in the morning.");
+
+        ui.add_space(6.0);
         section_title(ui, "Appearance");
         self.draw_accent_picker(ui);
         if cfg!(windows) {
@@ -647,4 +684,9 @@ fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Gal
         p.with_clip_rect(clip.intersect(p.clip_rect())).galley(pos, galley.clone(), color);
         remaining -= n;
     }
+}
+
+/// Heure de 0 à 23, affichée « 23:00 ».
+fn hour_value(h: &mut u8) -> egui::DragValue<'_> {
+    egui::DragValue::new(h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{:02}:00", v as u8))
 }

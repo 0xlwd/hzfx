@@ -8,6 +8,7 @@
 //! se place juste avant le clipper, pour que le limiteur garde la marge.
 
 pub mod biquad;
+pub mod character;
 pub mod dynamics;
 pub mod filters;
 pub mod resampler;
@@ -228,6 +229,8 @@ pub struct RadioChain {
     eq: [ChannelEq; 2],
     user_eq: FilterBank,
     headphone: FilterBank,
+    station: character::StationFilter,
+    crossfeed: character::Crossfeed,
     dry_meter: LoudnessMeter,
     wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
@@ -280,6 +283,8 @@ impl RadioChain {
             eq: [eq; 2],
             user_eq: FilterBank::new(sr),
             headphone: FilterBank::new(sr),
+            station: character::StationFilter::new(sr),
+            crossfeed: character::Crossfeed::new(sr),
             dry_meter: LoudnessMeter::new(sr),
             wet_meter: LoudnessMeter::new(sr),
             out_meter: LoudnessMeter::new(sr),
@@ -383,6 +388,8 @@ impl RadioChain {
             1.0
         };
         self.update_loudness(params);
+        let station = params.station();
+        let crossfeed_on = params.crossfeed.load(Ordering::Relaxed);
         let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
         let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
@@ -408,6 +415,9 @@ impl RadioChain {
             self.dry_meter.process(dry_l, dry_r);
             let (l, r) = (self.eq[0].process(dry_l), self.eq[1].process(dry_r));
             let (l, r) = self.user_eq.process(l, r);
+            // Bande de la station (AM, vieux poste) avant le volume auto, qui
+            // remonte le niveau ensuite, comme dans un vrai émetteur.
+            let (l, r) = self.station.process(l, r, station);
             let (l, r) = self.agc.process(l, r, agc_on);
             let (l, r) = (l * self.drive, r * self.drive);
 
@@ -455,7 +465,9 @@ impl RadioChain {
 
             let out_l = dry_l + self.mix * (l - dry_l);
             let out_r = dry_r + self.mix * (r - dry_r);
-            // Correction casque sur tout ce qui sort (original compris), puis sécurité.
+            // Crossfeed et correction casque sur tout ce qui sort (original
+            // compris), puis sécurité.
+            let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed_on);
             let (out_l, out_r) = self.headphone.process(out_l, out_r);
             let (out_l, out_r) = (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0));
             self.out_meter.process(out_l, out_r);

@@ -2250,6 +2250,7 @@ dependencies = [
  "eframe",
  "global-hotkey",
  "image",
+ "libc",
  "raw-window-handle",
  "ringbuf",
  "serde_json",

@@ -58,7 +58,7 @@ fn main() {
     let platform = match platform::Platform::new(true) {
         Ok(p) => Some(p),
         Err(e) => {
-            eprintln!("Zone de notification indisponible : {e}");
+            eprintln!("System tray unavailable: {e}");
             None
         }
     };

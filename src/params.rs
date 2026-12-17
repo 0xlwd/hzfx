@@ -1,6 +1,8 @@
 //! Réglages et mesures partagés entre l'UI et le thread audio, sans verrou.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+
+pub use crate::dsp::character::Station;
 use std::sync::{Mutex, MutexGuard};
 
 /// Un f32 atomique (stocké sous forme de bits dans un AtomicU32).
@@ -139,6 +141,14 @@ pub struct Settings {
     pub match_loudness: bool,
     /// Loudness : plus de graves et d'aigus quand le volume du système est bas.
     pub loudness: bool,
+    /// Type de station imité (FM, AM, vieux poste).
+    pub station: Station,
+    /// Crossfeed pour le casque.
+    pub crossfeed: bool,
+    /// Preset Night automatique la nuit, entre ces deux heures (0 à 23).
+    pub night_auto: bool,
+    pub night_start: u8,
+    pub night_end: u8,
 }
 
 /// La « couleur » d'un réglage : tout ce qu'un preset change.
@@ -206,6 +216,9 @@ pub const PRESETS: [Preset; 4] = [
     Preset { name: "Night", tone: tone(4.0, 2.0, 2.5, 1.0, 0.35, 0.9, 0.35, 0.25) },
 ];
 
+/// Index du preset Night (utilisé par le mode nuit automatique).
+pub const NIGHT_PRESET: usize = 3;
+
 /// Index du preset utilisé au premier lancement.
 pub const DEFAULT_PRESET: usize = 1;
 
@@ -262,6 +275,11 @@ impl Default for Settings {
             agc_target_lufs: -16.0,
             match_loudness: false,
             loudness: false,
+            station: Station::Fm,
+            crossfeed: false,
+            night_auto: false,
+            night_start: 23,
+            night_end: 7,
         }
         .with_preset(&PRESETS[DEFAULT_PRESET])
     }
@@ -283,6 +301,8 @@ pub struct Params {
     pub agc_target_lufs: AtomicF32,
     pub match_loudness: AtomicBool,
     pub loudness: AtomicBool,
+    pub station: AtomicU8,
+    pub crossfeed: AtomicBool,
     /// Volume du système (dB, 0 = maximum), lu en tâche de fond sur Windows.
     pub system_volume_db: AtomicF32,
     pub user_eq: SharedFilters,
@@ -306,6 +326,8 @@ impl Params {
             agc_target_lufs: AtomicF32::default(),
             match_loudness: AtomicBool::new(false),
             loudness: AtomicBool::new(false),
+            station: AtomicU8::new(0),
+            crossfeed: AtomicBool::new(false),
             system_volume_db: AtomicF32::default(),
             user_eq: SharedFilters::new(FilterSet::default_user_eq()),
             headphone: SharedFilters::new(FilterSet::default()),
@@ -329,6 +351,12 @@ impl Params {
         self.agc_target_lufs.set(s.agc_target_lufs);
         self.match_loudness.store(s.match_loudness, Ordering::Relaxed);
         self.loudness.store(s.loudness, Ordering::Relaxed);
+        self.station.store(s.station.index() as u8, Ordering::Relaxed);
+        self.crossfeed.store(s.crossfeed, Ordering::Relaxed);
+    }
+
+    pub fn station(&self) -> Station {
+        Station::from_index(self.station.load(Ordering::Relaxed) as usize)
     }
 }
 

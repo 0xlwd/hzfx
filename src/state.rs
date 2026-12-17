@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::audio::{self, DeviceEntry, Engine};
 use crate::config::{Config, OutputProfile};
 use crate::media::Media;
-use crate::params::{CustomPreset, FilterSet, Meters, Params, Settings};
+use crate::params::{CustomPreset, FilterSet, Meters, Params, Settings, Tone, NIGHT_PRESET, PRESETS};
 use crate::platform::{self, Platform};
 use crate::updater::Updater;
 
@@ -57,6 +57,11 @@ pub struct Core {
     pub panel_tab: usize,
     /// Visualiseur plein écran.
     pub visualizer: bool,
+    /// Preset Night automatique : réglages à remettre le matin, état actuel
+    /// (None = pas encore décidé depuis le lancement) et dernière vérification.
+    night_restore: Option<Tone>,
+    night_active: Option<bool>,
+    night_check: Option<Instant>,
     saved: Config,
     dirty_since: Option<Instant>,
 }
@@ -97,6 +102,9 @@ impl Core {
             panel_open: false,
             panel_tab: 0,
             visualizer: false,
+            night_restore: saved.night_restore,
+            night_active: None,
+            night_check: None,
             saved,
             dirty_since: None,
         };
@@ -203,6 +211,43 @@ impl Core {
             self.last_default_check = now;
             self.follow_default_output();
         }
+        if self.night_check.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(15)) {
+            self.night_check = Some(now);
+            self.update_night_mode();
+        }
+    }
+
+    /// Preset Night automatique. On n'agit qu'aux changements (début et fin de la
+    /// nuit) : si l'utilisateur choisit un autre preset pendant la nuit, on le
+    /// laisse, et on ne remet pas les réglages de la veille le matin.
+    fn update_night_mode(&mut self) {
+        let s = self.settings;
+        let night_tone = PRESETS[NIGHT_PRESET].tone;
+        let in_window = s.night_auto && platform::local_hour().is_some_and(|h| is_night(h, s.night_start, s.night_end));
+        match (in_window, self.night_active) {
+            (true, Some(true)) | (false, Some(false)) => return,
+            (true, _) => {
+                if !s.tone().close_to(&night_tone) {
+                    self.night_restore = Some(s.tone());
+                    self.set_settings(s.with_tone(night_tone));
+                }
+            }
+            (false, _) => {
+                // Matin (ou mode coupé) : on remet les réglages d'avant, seulement
+                // si le preset Night est toujours en place.
+                if let Some(tone) = self.night_restore.take()
+                    && s.tone().close_to(&night_tone) {
+                        self.set_settings(s.with_tone(tone));
+                    }
+                self.mark_dirty();
+            }
+        }
+        self.night_active = Some(in_window);
+    }
+
+    /// À appeler quand on change les réglages du mode nuit : réévalue tout de suite.
+    pub fn night_settings_changed(&mut self) {
+        self.night_check = None;
     }
 
     /// Si la sortie par défaut du système change (casque → enceintes…), on suit.
@@ -253,6 +298,7 @@ impl Core {
             user_eq: self.user_eq.clone(),
             headphone: self.headphone.clone(),
             headphone_source: self.headphone_source.clone(),
+            crossfeed: self.settings.crossfeed,
         };
         match self.profiles.iter_mut().find(|p| p.output == output) {
             Some(p) => *p = profile,
@@ -264,7 +310,8 @@ impl Core {
     fn load_profile(&mut self) {
         let Some(output) = self.current_output_name() else { return };
         if let Some(p) = self.profiles.iter().find(|p| p.output == output).cloned() {
-            let s = self.settings.with_tone(p.tone);
+            let mut s = self.settings.with_tone(p.tone);
+            s.crossfeed = p.crossfeed;
             self.set_settings(s);
             self.set_user_eq(p.user_eq);
             self.set_headphone(p.headphone, p.headphone_source);
@@ -385,6 +432,7 @@ impl Core {
             follow_default: self.follow_default,
             per_output: self.per_output,
             profiles: self.profiles.clone(),
+            night_restore: self.night_restore,
         }
     }
 
@@ -404,5 +452,26 @@ impl Core {
             }
             self.saved = config;
         }
+    }
+}
+
+/// Heure `hour` dans la plage [start, end[, qui peut passer minuit (23 h → 7 h).
+fn is_night(hour: u8, start: u8, end: u8) -> bool {
+    match start.cmp(&end) {
+        std::cmp::Ordering::Less => hour >= start && hour < end,
+        std::cmp::Ordering::Greater => hour >= start || hour < end,
+        std::cmp::Ordering::Equal => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_night;
+
+    #[test]
+    fn night_window_wraps_around_midnight() {
+        assert!(is_night(23, 23, 7) && is_night(2, 23, 7) && !is_night(7, 23, 7) && !is_night(12, 23, 7));
+        assert!(is_night(1, 0, 6) && !is_night(6, 0, 6));
+        assert!(!is_night(5, 5, 5));
     }
 }

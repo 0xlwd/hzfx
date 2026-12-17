@@ -229,6 +229,210 @@ mod windows_impl {
         }
     }
 
+    // --- Boutons de lecture dans l'aperçu de la barre des tâches ---------------
+
+    use crate::icon::Glyph;
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{HICON, WNDPROC};
+
+    /// Procédure de fenêtre d'origine (celle de winit), appelée pour tout le reste.
+    static THUMB_OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+    /// Dernier bouton cliqué (0 = aucun).
+    static THUMB_CLICK: AtomicU32 = AtomicU32::new(0);
+    const THUMB_PREV: u32 = 1;
+    const THUMB_PLAY: u32 = 2;
+    const THUMB_NEXT: u32 = 3;
+
+    /// Précédent / lecture-pause / suivant sous l'aperçu de la fenêtre, quand on
+    /// survole son icône dans la barre des tâches.
+    pub struct ThumbBar {
+        hwnd: isize,
+        taskbar: Option<ITaskbarList3>,
+        /// Précédent, lecture, pause, suivant.
+        icons: Vec<HICON>,
+        added: bool,
+        playing: Option<bool>,
+        attempts: u32,
+        next_try: Option<Instant>,
+    }
+
+    impl ThumbBar {
+        pub fn new() -> Self {
+            Self { hwnd: 0, taskbar: None, icons: Vec::new(), added: false, playing: None, attempts: 0, next_try: None }
+        }
+
+        /// À appeler à chaque image : installe les boutons sur la fenêtre (elle
+        /// change à chaque réouverture) et tient l'icône lecture/pause à jour.
+        pub fn update(&mut self, window: &impl raw_window_handle::HasWindowHandle, playing: bool) {
+            let Ok(handle) = window.window_handle() else { return };
+            let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw() else { return };
+            let hwnd = w.hwnd.get();
+            if hwnd != self.hwnd {
+                self.hwnd = hwnd;
+                self.added = false;
+                self.playing = None;
+                self.attempts = 0;
+                self.next_try = None;
+                // SAFETY : HWND valide de notre fenêtre ; voir `subclass`.
+                unsafe { subclass(HWND(hwnd as _)) };
+            }
+            if !self.added {
+                // La barre des tâches peut ne pas être prête juste après la création
+                // de la fenêtre : on réessaie quelques fois.
+                let now = Instant::now();
+                if self.attempts >= 20 || self.next_try.is_some_and(|t| now < t) {
+                    return;
+                }
+                self.attempts += 1;
+                self.next_try = Some(now + Duration::from_millis(500));
+                self.added = self.add_buttons(playing).is_some();
+                if self.added {
+                    self.playing = Some(playing);
+                }
+                return;
+            }
+            if self.playing != Some(playing)
+                && let Some(taskbar) = &self.taskbar
+            {
+                let button = self.play_button(playing);
+                // SAFETY : appel COM sur notre fenêtre avec un tableau valide.
+                if unsafe { taskbar.ThumbBarUpdateButtons(HWND(self.hwnd as _), &[button]) }.is_ok() {
+                    self.playing = Some(playing);
+                }
+            }
+        }
+
+        fn add_buttons(&mut self, playing: bool) -> Option<()> {
+            use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+            // SAFETY : COM est déjà initialisé par winit sur ce thread (l'appel est
+            // alors sans effet) ; les autres appels portent sur des objets valides.
+            unsafe {
+                if self.taskbar.is_none() {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    let taskbar: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok()?;
+                    taskbar.HrInit().ok()?;
+                    self.taskbar = Some(taskbar);
+                }
+                if self.icons.is_empty() {
+                    let size = small_icon_size();
+                    for glyph in [Glyph::Previous, Glyph::Play, Glyph::Pause, Glyph::Next] {
+                        self.icons.push(make_icon(glyph, size)?);
+                    }
+                }
+                let buttons = [
+                    button(THUMB_PREV, self.icons[0], "Previous"),
+                    self.play_button(playing),
+                    button(THUMB_NEXT, self.icons[3], "Next"),
+                ];
+                self.taskbar.as_ref()?.ThumbBarAddButtons(HWND(self.hwnd as _), &buttons).ok()
+            }
+        }
+
+        fn play_button(&self, playing: bool) -> THUMBBUTTON {
+            if playing { button(THUMB_PLAY, self.icons[2], "Pause") } else { button(THUMB_PLAY, self.icons[1], "Play") }
+        }
+    }
+
+    impl Drop for ThumbBar {
+        fn drop(&mut self) {
+            for icon in self.icons.drain(..) {
+                // SAFETY : icônes créées par nous et plus utilisées.
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyIcon(icon) };
+            }
+        }
+    }
+
+    /// Bouton de l'aperçu cliqué depuis la dernière fois, s'il y en a un.
+    pub fn take_thumb_click() -> Option<crate::media::MediaCommand> {
+        use crate::media::MediaCommand;
+        match THUMB_CLICK.swap(0, Ordering::Relaxed) {
+            THUMB_PREV => Some(MediaCommand::Previous),
+            THUMB_PLAY => Some(MediaCommand::PlayPause),
+            THUMB_NEXT => Some(MediaCommand::Next),
+            _ => None,
+        }
+    }
+
+    fn button(id: u32, icon: HICON, tip: &str) -> THUMBBUTTON {
+        let mut sz_tip = [0u16; 260];
+        for (dst, src) in sz_tip.iter_mut().zip(tip.encode_utf16().take(259)) {
+            *dst = src;
+        }
+        THUMBBUTTON { dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS, iId: id, iBitmap: 0, hIcon: icon, szTip: sz_tip, dwFlags: THBF_ENABLED }
+    }
+
+    fn small_icon_size() -> u32 {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        // SAFETY : simple lecture d'une métrique système.
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        size.clamp(16, 64) as u32
+    }
+
+    /// Icône Windows à partir d'un pictogramme RGBA.
+    ///
+    /// # Safety
+    /// Appels GDI/USER classiques ; les bitmaps intermédiaires sont libérés.
+    unsafe fn make_icon(glyph: Glyph, size: u32) -> Option<HICON> {
+        use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+        let bgra: Vec<u8> = crate::icon::glyph_rgba(glyph, size).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        // Masque 1 bit tout à zéro : c'est l'alpha de l'image couleur qui compte.
+        let mask_bits = vec![0u8; (size.div_ceil(16) * 2 * size) as usize];
+        unsafe {
+            let color = CreateBitmap(size as i32, size as i32, 1, 32, Some(bgra.as_ptr().cast()));
+            let mask = CreateBitmap(size as i32, size as i32, 1, 1, Some(mask_bits.as_ptr().cast()));
+            let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+            let icon = CreateIconIndirect(&info).ok();
+            let _ = DeleteObject(color.into());
+            let _ = DeleteObject(mask.into());
+            icon
+        }
+    }
+
+    /// Intercepte les clics sur les boutons de l'aperçu (WM_COMMAND / THBN_CLICKED)
+    /// et laisse tout le reste à la procédure de fenêtre de winit.
+    ///
+    /// # Safety
+    /// `hwnd` doit être une fenêtre valide de ce processus.
+    unsafe fn subclass(hwnd: HWND) {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+        let ours = thumb_proc as usize as isize;
+        let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours) };
+        // Jamais notre propre procédure comme « ancienne » : ce serait une boucle.
+        if old != 0 && old != ours {
+            THUMB_OLD_PROC.store(old, Ordering::Relaxed);
+        }
+    }
+
+    unsafe extern "system" fn thumb_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, WM_COMMAND};
+        if msg == WM_COMMAND && ((wparam.0 >> 16) & 0xffff) as u32 == THBN_CLICKED {
+            THUMB_CLICK.store((wparam.0 & 0xffff) as u32, Ordering::Relaxed);
+            return LRESULT(0);
+        }
+        let old = THUMB_OLD_PROC.load(Ordering::Relaxed);
+        // SAFETY : `old` est la procédure d'origine de la fenêtre (non nulle,
+        // vérifié dans `subclass`) ; sinon, traitement par défaut.
+        unsafe {
+            if old == 0 {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(old);
+            CallWindowProcW(old, hwnd, msg, wparam, lparam)
+        }
+    }
+
+    /// Heure locale (0 à 23).
+    pub fn local_hour() -> Option<u8> {
+        // SAFETY : GetLocalTime remplit simplement la structure passée.
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+        Some(t.wHour as u8)
+    }
+
     /// Lit le volume de la sortie par défaut toutes les 500 ms (pour la loudness).
     pub fn spawn_volume_watcher(params: std::sync::Arc<crate::params::Params>) {
         use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -316,6 +520,31 @@ mod fallback {
     pub fn trim_memory() {}
 
     pub fn spawn_volume_watcher(_params: std::sync::Arc<crate::params::Params>) {}
+
+    /// Boutons de l'aperçu de la barre des tâches : Windows seulement.
+    pub struct ThumbBar;
+
+    impl ThumbBar {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn update<W>(&mut self, _window: &W, _playing: bool) {}
+    }
+
+    pub fn take_thumb_click() -> Option<crate::media::MediaCommand> {
+        None
+    }
+
+    /// Heure locale (0 à 23).
+    pub fn local_hour() -> Option<u8> {
+        // SAFETY : time et localtime_r lisent l'heure et remplissent `tm`.
+        unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            (!libc::localtime_r(&now, &mut tm).is_null()).then_some(tm.tm_hour as u8)
+        }
+    }
 
     pub fn set_backdrop<W>(_window: &W, _blur: bool) -> bool {
         false

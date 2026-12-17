@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::params::{CustomPreset, EqBand, FilterKind, FilterSet, Settings, Tone};
+use crate::params::{CustomPreset, EqBand, FilterKind, FilterSet, Settings, Station, Tone};
 
 /// Réglages mémorisés pour une sortie audio (casque, enceintes…).
 #[derive(Clone, Debug, PartialEq)]
@@ -15,12 +15,14 @@ pub struct OutputProfile {
     pub user_eq: FilterSet,
     pub headphone: FilterSet,
     pub headphone_source: Option<String>,
+    /// Le crossfeed n'a de sens qu'au casque : il suit la sortie.
+    pub crossfeed: bool,
 }
 
 impl OutputProfile {
     fn to_line(&self) -> String {
         format!(
-            "profile = {}|{}|{}|{}|{}|{}|{}|{}\n",
+            "profile = {}|{}|{}|{}|{}|{}|{}|{}|{}\n",
             self.output.replace(['|', '\n'], " "),
             self.tone.to_csv(),
             self.user_eq.enabled,
@@ -29,12 +31,19 @@ impl OutputProfile {
             self.headphone.preamp_db,
             bands_to_string(&self.headphone.bands),
             self.headphone_source.as_deref().unwrap_or(""),
+            self.crossfeed,
         )
     }
 
     fn from_value(value: &str) -> Option<Self> {
         let f: Vec<&str> = value.split('|').collect();
-        let [output, tone, ueq_on, ueq, hp_on, hp_pre, hp, src] = f[..] else { return None };
+        // Le 9e champ (crossfeed) n'existe pas dans les anciens fichiers.
+        let (fields, crossfeed) = match f.len() {
+            8 => (&f[..], false),
+            9 => (&f[..8], f[8].trim() == "true"),
+            _ => return None,
+        };
+        let [output, tone, ueq_on, ueq, hp_on, hp_pre, hp, src] = fields[..] else { return None };
         let mut user_eq = FilterSet::default_user_eq();
         user_eq.enabled = ueq_on.trim() == "true";
         let bands = bands_from_string(ueq);
@@ -51,6 +60,7 @@ impl OutputProfile {
                 bands: bands_from_string(hp),
             },
             headphone_source: Some(src.trim().to_string()).filter(|s| !s.is_empty()),
+            crossfeed,
         })
     }
 }
@@ -74,6 +84,8 @@ pub struct Config {
     /// Mémoriser des réglages différents pour chaque sortie.
     pub per_output: bool,
     pub profiles: Vec<OutputProfile>,
+    /// Réglages à remettre à la fin de la nuit (preset Night automatique).
+    pub night_restore: Option<Tone>,
 }
 
 impl Default for Config {
@@ -86,6 +98,7 @@ impl Default for Config {
             user_eq: FilterSet::default_user_eq(),
             headphone: FilterSet::default(),
             headphone_source: None,
+            night_restore: None,
             custom_presets: Vec::new(),
             translucent: true,
             follow_default: true,
@@ -195,6 +208,12 @@ impl Config {
                 "agc_target_lufs" => s.agc_target_lufs = num().unwrap_or(s.agc_target_lufs).clamp(-24.0, -8.0),
                 "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
                 "loudness" => s.loudness = flag().unwrap_or(s.loudness),
+                "station" => s.station = Station::from_index(value.parse().unwrap_or(0)),
+                "crossfeed" => s.crossfeed = flag().unwrap_or(false),
+                "night_auto" => s.night_auto = flag().unwrap_or(false),
+                "night_start" => s.night_start = value.parse::<u8>().unwrap_or(s.night_start).min(23),
+                "night_end" => s.night_end = value.parse::<u8>().unwrap_or(s.night_end).min(23),
+                "night_restore" => c.night_restore = Tone::from_csv(value),
                 "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
                 "user_eq" => {
                     let bands = bands_from_string(value);
@@ -221,7 +240,7 @@ impl Config {
     pub fn serialize(&self) -> String {
         let s = &self.settings;
         format!(
-            "# Réglages de Radio FX\n\
+            "# Radio FX settings\n\
              radio_on = {}\nagc = {}\ndrive_db = {}\nbass_db = {}\ntreble_db = {}\n\
              compression = {}\nclip = {}\nwidth = {}\nbass_boost = {}\nbrilliance = {}\nout_db = {}\n\
              input = {}\noutput = {}\naccent = {}\n",
@@ -240,9 +259,15 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "loudness = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
             s.loudness,
+            s.station.index(),
+            s.crossfeed,
+            s.night_auto,
+            s.night_start,
+            s.night_end,
+            self.night_restore.map(|t| t.to_csv()).unwrap_or_default(),
             self.translucent,
             self.follow_default,
             self.per_output,
@@ -289,8 +314,17 @@ mod tests {
             user_eq: c.user_eq.clone(),
             headphone: c.headphone.clone(),
             headphone_source: c.headphone_source.clone(),
+            crossfeed: true,
         });
+        c.settings.station = Station::Old;
+        c.settings.crossfeed = true;
+        c.settings.night_auto = true;
+        c.settings.night_start = 22;
+        c.night_restore = Some(c.settings.tone());
         assert_eq!(Config::parse(&c.serialize()), c);
+        // Les profils des anciennes versions (8 champs) restent lisibles.
+        let old = "profile = Casque|0,4,3,0.6,0.4,1.15,0.25,0.35|true||false|0||";
+        assert_eq!(Config::parse(old).profiles.len(), 1);
     }
 
     #[test]

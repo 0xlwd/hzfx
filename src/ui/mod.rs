@@ -19,7 +19,7 @@ use eframe::egui::{
 
 use crate::dsp::dynamics::lin_to_db;
 use crate::media::MediaCommand;
-use crate::params::{Settings, COMP_BANDS, DEFAULT_PRESET, PRESETS, SPECTRUM_BANDS};
+use crate::params::{Settings, Station, COMP_BANDS, DEFAULT_PRESET, PRESETS, SPECTRUM_BANDS};
 use crate::platform::{self, PlatformEvent};
 use crate::state::Core;
 use crate::updater::{self, UpdateState, Updater};
@@ -794,6 +794,11 @@ pub struct RadioApp<'a> {
     main_bottom: f32,
     /// Ouverture animée du panneau latéral (0 à 1).
     panel_t: f32,
+    /// Élargissement / rétrécissement animé de la fenêtre à l'ouverture du
+    /// panneau : (largeur de départ, largeur visée, instant du départ).
+    width_anim: Option<(f32, f32, f64)>,
+    /// Boutons de lecture dans l'aperçu de la barre des tâches (Windows).
+    thumbbar: platform::ThumbBar,
     new_preset_name: String,
     /// Défilement animé des paroles (px).
     lyrics_scroll: f32,
@@ -873,6 +878,8 @@ impl<'a> RadioApp<'a> {
             normal_height: FULL_SIZE.y,
             main_bottom: 0.0,
             panel_t: 0.0,
+            width_anim: None,
+            thumbbar: platform::ThumbBar::new(),
             new_preset_name: String::new(),
             lyrics_scroll: 0.0,
             visualizer_since: 0.0,
@@ -1049,12 +1056,38 @@ impl<'a> RadioApp<'a> {
                 if previous.is_some() || mode == WindowMode::Panel {
                     let width = if mode == WindowMode::Panel { MAIN_W + PANEL_W } else { MAIN_W };
                     cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-                    cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(width, MIN_H)));
-                    cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
+                    let current = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()));
+                    match (previous, current) {
+                        // Panneau ouvert ou fermé : la fenêtre s'élargit en glissant.
+                        (Some(WindowMode::Full | WindowMode::Panel), Some(from)) if (from - width).abs() > 1.0 => {
+                            cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(MAIN_W, MIN_H)));
+                            self.width_anim = Some((from, width, ctx.input(|i| i.time)));
+                        }
+                        _ => {
+                            self.width_anim = None;
+                            cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(width, MIN_H)));
+                            cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
+                        }
+                    }
                 }
             }
         }
         self.applied_mode = Some(mode);
+    }
+
+    /// Fait avancer l'élargissement animé de la fenêtre (panneau latéral).
+    fn step_width_anim(&mut self, ctx: &egui::Context) {
+        const DURATION: f32 = 0.26;
+        let Some((from, to, start)) = self.width_anim else { return };
+        let t = ((ctx.input(|i| i.time) - start) as f32 / DURATION).clamp(0.0, 1.0);
+        let width = lerp(from, to, ease_out_cubic(t)).round();
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, self.normal_height)));
+        if t >= 1.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(to, MIN_H)));
+            self.width_anim = None;
+        } else {
+            ctx.request_repaint();
+        }
     }
 
     /// Opacité d'apparition d'une section : les cartes arrivent l'une après l'autre.
@@ -1379,7 +1412,21 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         if current.is_none() {
-            text(ui.painter(), Pos2::new(rect.right() - PAD - preset_w - 12.0, rect.top() + 24.0), Align2::RIGHT_CENTER, "Custom", 12.0, MUTED);
+            text(ui.painter(), Pos2::new(rect.right() - PAD - preset_w - 8.0, rect.top() + 24.0), Align2::RIGHT_CENTER, "Custom", 11.0, MUTED);
+        }
+
+        // Type de station (FM, AM, vintage), juste après le titre de la carte.
+        let station_w = 168.0;
+        let mut station_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(Pos2::new(rect.left() + 108.0, rect.top() + 9.0), Vec2::new(station_w, 30.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+        );
+        let labels = Station::ALL.map(Station::label);
+        if let Some(i) = segmented(&mut station_ui, Id::NULL.with("station"), Vec2::new(station_w, 30.0), &labels, Some(self.core.settings.station.index())) {
+            let mut s = self.core.settings;
+            s.station = Station::from_index(i);
+            self.core.set_settings(s);
         }
 
         // Deux rangées : 5 potards puis 4, centrés dans des colonnes égales.
@@ -1502,7 +1549,10 @@ impl<'a> RadioApp<'a> {
 
         // Panneau latéral : glisse depuis la droite en apparaissant.
         self.panel_t = approach(self.panel_t, if self.core.panel_open { 1.0 } else { 0.0 }, 14.0, dt);
-        if self.core.panel_open && full.width() > MAIN_W + 100.0 {
+        // Pendant la fermeture, le panneau reste dessiné le temps que la fenêtre
+        // se resserre par-dessus.
+        let closing = !self.core.panel_open && self.width_anim.is_some_and(|(from, to, _)| to < from);
+        if (self.core.panel_open || closing) && full.width() > MAIN_W + 40.0 {
             let t = ease_out_cubic(self.panel_t);
             let offset = (1.0 - t) * 40.0;
             // Le bas du panneau s'aligne sur la dernière carte de gauche (sans tenir
@@ -1511,7 +1561,9 @@ impl<'a> RadioApp<'a> {
             let bottom = if natural_bottom > body_top + 200.0 { natural_bottom.min(full.bottom() - 20.0) } else { full.bottom() - 20.0 };
             let panel_rect = Rect::from_min_max(
                 Pos2::new(full.left() + MAIN_W + offset, body_top + 8.0),
-                Pos2::new(full.right() - 20.0 + offset, bottom),
+                // Largeur fixe : la fenêtre qui s'élargit dévoile le panneau au lieu
+                // de le recomposer à chaque image.
+                Pos2::new(full.right().max(full.left() + MAIN_W + PANEL_W) - 20.0 + offset, bottom),
             );
             let p = ui.painter();
             p.rect_filled(panel_rect, CornerRadius::same(RADIUS), card_fill().gamma_multiply(t));
@@ -1665,6 +1717,12 @@ impl eframe::App for RadioApp<'_> {
         self.time += dt;
         self.handle_platform_events(&ctx);
         self.apply_window_mode(&ctx);
+        self.step_width_anim(&ctx);
+        let playing = self.demo || self.core.media.with(|np| np.is_some_and(|n| n.playing));
+        self.thumbbar.update(frame, playing);
+        if let Some(cmd) = platform::take_thumb_click() {
+            self.core.media.send(cmd);
+        }
         if self.core.updater.state() == UpdateState::Installed && !self.core.quit {
             match Updater::relaunch() {
                 Ok(()) => {
