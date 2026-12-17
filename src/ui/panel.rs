@@ -70,7 +70,7 @@ impl RadioApp<'_> {
 
         let tab = self.core.panel_tab;
         // Chaque onglet glisse légèrement à son apparition.
-        let t = ui.ctx().animate_value_with_time(Id::NULL.with("tab_anim"), tab as f32, 0.2);
+        let t = super::animate_eased(ui.ctx(), Id::NULL.with("tab_anim"), tab as f32, 0.25);
         let settle = 1.0 - (t - tab as f32).abs().min(1.0);
         ui.multiply_opacity(0.4 + 0.6 * settle);
 
@@ -120,11 +120,10 @@ impl RadioApp<'_> {
                 "Importe la correction de ton casque depuis Equalizer APO. Elle s'applique à la toute fin, \
                  sur l'original comme sur la version radio.",
             ).color(TEXT));
-            if let Some(path) = &default_apo {
-                if pill_button(ui, "Import from Equalizer APO", 230.0, true).clicked() {
+            if let Some(path) = &default_apo
+                && pill_button(ui, "Import from Equalizer APO", 230.0, true).clicked() {
                     self.core.import_apo(path);
                 }
-            }
             note(ui, "You can also drop an APO config file (.txt) on the window.");
         } else {
             let mut set = self.core.headphone.clone();
@@ -154,11 +153,10 @@ impl RadioApp<'_> {
                     .size(12.0),
             );
             ui.horizontal(|ui| {
-                if let Some(path) = &default_apo {
-                    if pill_button(ui, "Re-import", 110.0, false).clicked() {
+                if let Some(path) = &default_apo
+                    && pill_button(ui, "Re-import", 110.0, false).clicked() {
                         self.core.import_apo(path);
                     }
-                }
                 if pill_button(ui, "Remove", 90.0, false).clicked() {
                     self.core.set_headphone(FilterSet::default(), None);
                     self.core.import_notes.clear();
@@ -393,8 +391,8 @@ impl RadioApp<'_> {
         };
 
         // Fin de la révélation : manche suivante (ou fin du test).
-        if let Some((_, at)) = test.reveal {
-            if self.time - at > 1.6 {
+        if let Some((_, at)) = test.reveal
+            && self.time - at > 1.6 {
                 let test = self.blind.as_mut().expect("blind test running");
                 test.reveal = None;
                 if test.picks.len() < BLIND_ROUNDS {
@@ -403,7 +401,6 @@ impl RadioApp<'_> {
                     self.apply_blind();
                 }
             }
-        }
         let Some(test) = &self.blind else { return };
 
         if test.finished() {

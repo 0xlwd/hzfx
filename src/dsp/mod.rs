@@ -170,12 +170,47 @@ impl Exciter {
     }
 }
 
+/// Passe-bas à un pôle (6 dB/octave).
+#[derive(Clone, Copy)]
+struct OnePole {
+    a: f32,
+    y: f32,
+}
+
+impl OnePole {
+    fn new(sr: f32, fc: f32) -> Self {
+        Self { a: 1.0 - (-2.0 * std::f32::consts::PI * fc / sr).exp(), y: 0.0 }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        self.y += self.a * (x - self.y);
+        self.y
+    }
+}
+
 /// Copie des réglages, pour ne recalculer les filtres que s'ils changent.
 #[derive(Clone, Copy, PartialEq)]
 struct Snapshot {
     bass_db: f32,
     treble_db: f32,
     compression: f32,
+}
+
+impl Snapshot {
+    /// Avance vers `target` d'au plus `dt` secondes de glissement : un changement
+    /// de preset s'étale sur ~150 ms au lieu de sauter d'un coup (pas de clic).
+    fn glide(self, target: Snapshot, dt: f32) -> Snapshot {
+        Snapshot {
+            bass_db: step_toward(self.bass_db, target.bass_db, 60.0 * dt),
+            treble_db: step_toward(self.treble_db, target.treble_db, 60.0 * dt),
+            compression: step_toward(self.compression, target.compression, 4.0 * dt),
+        }
+    }
+}
+
+fn step_toward(from: f32, to: f32, max_step: f32) -> f32 {
+    from + (to - from).clamp(-max_step, max_step)
 }
 
 /// Réglages par bande : attaque / relâchement (ms) et décalage du seuil (dB).
@@ -196,10 +231,14 @@ pub struct RadioChain {
     dry_meter: LoudnessMeter,
     wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
-    /// Loudness : plateau grave et plateau aigu par canal.
-    loudness: [[Biquad; 2]; 2],
-    /// Renfort des graves actuellement appliqué (dB), pour éviter de recalculer.
-    loudness_db: f32,
+    /// Loudness : passe-bas et passe-bas « aigu » à un pôle, par canal.
+    loudness_lp: [OnePole; 2],
+    loudness_hp: [OnePole; 2],
+    /// Gains ajoutés (linéaires, 0 = neutre), lissés à chaque échantillon.
+    loudness_bass: f32,
+    loudness_treble: f32,
+    loudness_target: (f32, f32),
+    loudness_coeff: f32,
     /// Gain (linéaire) appliqué par « volume égal », lissé lentement.
     match_gain: f32,
     match_coeff: f32,
@@ -244,8 +283,14 @@ impl RadioChain {
             dry_meter: LoudnessMeter::new(sr),
             wet_meter: LoudnessMeter::new(sr),
             out_meter: LoudnessMeter::new(sr),
-            loudness: [[Biquad::new(Coeffs::low_shelf(sr, 100.0, 0.0)), Biquad::new(Coeffs::high_shelf(sr, 10_000.0, 0.0))]; 2],
-            loudness_db: 0.0,
+            loudness_lp: [OnePole::new(sr, 150.0); 2],
+            loudness_hp: [OnePole::new(sr, 6_000.0); 2],
+            loudness_bass: 0.0,
+            loudness_treble: 0.0,
+            loudness_target: (0.0, 0.0),
+            // Constante de temps de 150 ms : le volume Windows n'est relu que
+            // toutes les 500 ms, un saut direct s'entendrait.
+            loudness_coeff: (-1.0 / (0.15 * sr)).exp(),
             match_gain: 1.0,
             match_coeff: time_coeff(sr, 1_500.0),
             agc: Agc::new(sr),
@@ -296,21 +341,12 @@ impl RadioChain {
     }
 
     fn update_loudness(&mut self, params: &Params) {
-        let (bass, treble) = if params.loudness.load(Ordering::Relaxed) {
+        let (bass_db, treble_db) = if params.loudness.load(Ordering::Relaxed) {
             Self::loudness_for(params.system_volume_db.get())
         } else {
             (0.0, 0.0)
         };
-        // Recalcule seulement si le renfort bouge d'au moins 0,25 dB.
-        if (bass - self.loudness_db).abs() < 0.25 {
-            return;
-        }
-        self.loudness_db = bass;
-        let (low, high) = (Coeffs::low_shelf(self.sr, 100.0, bass), Coeffs::high_shelf(self.sr, 10_000.0, treble));
-        for ch in &mut self.loudness {
-            ch[0].set(low);
-            ch[1].set(high);
-        }
+        self.loudness_target = (db_to_lin(bass_db) - 1.0, db_to_lin(treble_db) - 1.0);
     }
 
     /// Traite un bloc stéréo entrelacé (L, R, L, R…) sur place.
@@ -321,8 +357,12 @@ impl RadioChain {
             treble_db: params.treble_db.get(),
             compression: params.compression.get(),
         };
-        if self.snapshot != Some(snap) {
-            self.apply_snapshot(snap);
+        // Durée du bloc, pour que les glissements ne dépendent pas de sa taille.
+        let dt = (buf.len() / 2) as f32 / self.sr;
+        match self.snapshot {
+            None => self.apply_snapshot(snap),
+            Some(cur) if cur != snap => self.apply_snapshot(cur.glide(snap, dt)),
+            _ => {}
         }
         let target_mix = if params.radio_on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
         let agc_on = params.agc.load(Ordering::Relaxed);
@@ -392,15 +432,17 @@ impl RadioChain {
             let side = self.side_hp.process((l - r) * 0.5) * self.width;
             let (l, r) = (mid + side, mid - side);
 
-            // Loudness, puis clipper doux (à 2×) et limiteur
-            let (l, r) = if self.loudness_db > 0.0 {
-                let [ll, rr] = &mut self.loudness;
-                let l = ll[0].process(l);
-                let r = rr[0].process(r);
-                (ll[1].process(l), rr[1].process(r))
-            } else {
-                (l, r)
-            };
+            // Loudness : x + g·passe-bas + g'·passe-haut, filtres à un pôle (pente
+            // douce, sans creux). Les filtres tournent toujours et seuls les gains
+            // bougent, donc l'activation ne peut pas cliquer.
+            let lc = self.loudness_coeff;
+            let (tb, tt) = self.loudness_target;
+            self.loudness_bass = tb + lc * (self.loudness_bass - tb);
+            self.loudness_treble = tt + lc * (self.loudness_treble - tt);
+            let (lo_l, lo_r) = (self.loudness_lp[0].process(l), self.loudness_lp[1].process(r));
+            let (hi_l, hi_r) = (l - self.loudness_hp[0].process(l), r - self.loudness_hp[1].process(r));
+            let l = l + self.loudness_bass * lo_l + self.loudness_treble * hi_l;
+            let r = r + self.loudness_bass * lo_r + self.loudness_treble * hi_r;
             let l = self.clippers[0].process(l * self.clip_gain, knee, ceiling);
             let r = self.clippers[1].process(r * self.clip_gain, knee, ceiling);
             let (l, r) = self.limiter.process(l, r);
@@ -437,7 +479,7 @@ impl RadioChain {
         meters.agc_gain_db.set(self.agc.gain_db());
         meters.out_lufs.set(self.out_meter.lufs());
         meters.match_gain_db.set(dynamics::lin_to_db(self.match_gain));
-        meters.loudness_bass_db.set(self.loudness_db);
+        meters.loudness_bass_db.set(dynamics::lin_to_db(1.0 + self.loudness_bass));
         for (m, v) in meters.spectrum.iter().zip(spectrum) {
             m.set(m.get().max(v));
         }
@@ -486,6 +528,41 @@ mod tests {
         chain.process_interleaved(&mut buf, &params, &meters);
         let ceiling = db_to_lin(CEILING_DB);
         assert!(buf.iter().all(|s| s.abs() <= ceiling + 1e-6));
+    }
+
+    /// Pic de « dérivée seconde » : un clic ressort nettement sur une sinusoïde.
+    fn roughness(buf: &[f32]) -> f32 {
+        buf.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn preset_and_loudness_changes_dont_click() {
+        for loudness in [false, true] {
+            let params = Params::default();
+            params.agc.store(false, Ordering::Relaxed);
+            params.compression.set(0.0);
+            params.clip.set(0.0);
+            params.bass_boost.set(0.0);
+            params.brilliance.set(0.0);
+            params.bass_db.set(-6.0);
+            params.loudness.store(true, Ordering::Relaxed);
+            params.system_volume_db.set(0.0);
+            let meters = Meters::default();
+            let mut chain = RadioChain::new(48_000);
+            let input = sine(48_000.0, 70.0, 0.005, 480 * 200);
+            let mut out = Vec::new();
+            for (b, block) in input.chunks(960).enumerate() {
+                if b == 100 {
+                    if loudness { params.system_volume_db.set(-40.0) } else { params.bass_db.set(12.0) }
+                }
+                let mut buf = block.to_vec();
+                chain.process_interleaved(&mut buf, &params, &meters);
+                out.extend(buf.iter().step_by(2));
+            }
+            let switch = roughness(&out[100 * 480..110 * 480]);
+            let settled = roughness(&out[150 * 480..160 * 480]);
+            assert!(switch < settled * 1.5, "loudness={loudness} : {switch} contre {settled}");
+        }
     }
 
     #[test]
@@ -666,3 +743,4 @@ mod bench {
         println!("{seconds} s d'audio traitées en {used:.3} s → {:.1} % d'un cœur", used / seconds as f64 * 100.0);
     }
 }
+

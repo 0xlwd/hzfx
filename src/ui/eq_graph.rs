@@ -148,15 +148,14 @@ pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spect
         let gain = if has_gain(band.kind) { band.gain_db } else { 0.0 };
         let pos = Pos2::new(axes.x(band.freq), axes.y(gain));
         let response = ui.interact(Rect::from_center_size(pos, Vec2::splat(24.0)), id.with(i), Sense::click_and_drag());
-        if response.dragged() {
-            if let Some(ptr) = response.interact_pointer_pos() {
+        if response.dragged()
+            && let Some(ptr) = response.interact_pointer_pos() {
                 band.freq = axes.f(ptr.x).clamp(F_MIN, F_MAX).round();
                 if has_gain(band.kind) {
                     band.gain_db = (axes.db(ptr.y).clamp(-15.0, 15.0) * 10.0).round() / 10.0;
                 }
                 changed = true;
             }
-        }
         if response.hovered() {
             let scroll = ui.input(|inp| inp.smooth_scroll_delta.y);
             if scroll != 0.0 {

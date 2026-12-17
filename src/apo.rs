@@ -259,7 +259,7 @@ Device: Headphones
         let set = FilterSet {
             enabled: true,
             preamp_db: 0.0,
-            bands: fit_graphic(&[curve.clone()], 48_000.0),
+            bands: fit_graphic(std::slice::from_ref(&curve), 48_000.0),
         };
         for f in [40.0, 100.0, 500.0, 1_000.0, 3_000.0, 8_000.0] {
             let got = response_db(&set, 48_000.0, f);

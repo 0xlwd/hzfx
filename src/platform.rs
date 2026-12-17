@@ -242,6 +242,11 @@ mod windows_impl {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let enumerator: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
                 loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    // Rien à lire tant que la loudness est coupée.
+                    if !params.loudness.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
+                    }
                     let db = enumerator.as_ref().and_then(|e| {
                         // La sortie par défaut peut changer : on la redemande à chaque fois.
                         let device = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
@@ -252,7 +257,6 @@ mod windows_impl {
                         volume.GetMasterVolumeLevel().ok()
                     });
                     params.system_volume_db.set(db.unwrap_or(0.0));
-                    std::thread::sleep(std::time::Duration::from_millis(500));
                 }
             }
         });

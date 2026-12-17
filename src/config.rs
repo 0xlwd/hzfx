@@ -207,11 +207,10 @@ impl Config {
                 "headphone" => c.headphone.bands = bands_from_string(value),
                 "headphone_source" if !value.is_empty() => c.headphone_source = Some(value.to_string()),
                 "preset" => {
-                    if let Some((name, csv)) = value.split_once('|') {
-                        if let Some(tone) = Tone::from_csv(csv) {
+                    if let Some((name, csv)) = value.split_once('|')
+                        && let Some(tone) = Tone::from_csv(csv) {
                             c.custom_presets.push(CustomPreset { name: name.trim().to_string(), tone });
                         }
-                    }
                 }
                 _ => {}
             }

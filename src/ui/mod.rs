@@ -126,6 +126,27 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+/// Comme `animate_value_with_time`, mais avec un départ franc et une arrivée en
+/// douceur (ease-out) au lieu d'un mouvement à vitesse constante. Un nouveau
+/// changement en cours de route repart de la position affichée, sans saut.
+fn animate_eased(ctx: &egui::Context, id: Id, target: f32, duration: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    // (départ, arrivée, instant du départ, dernière valeur affichée)
+    let state: Option<(f32, f32, f64, f32)> = ctx.data(|d| d.get_temp(id));
+    let (from, to, start) = match state {
+        None => (target, target, now),
+        Some((from, to, start, _)) if to == target => (from, to, start),
+        Some((_, _, _, shown)) => (shown, target, now),
+    };
+    let t = ((now - start) as f32 / duration).clamp(0.0, 1.0);
+    let value = lerp(from, to, ease_out_cubic(t));
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (from, to, start, value)));
+    value
+}
+
 /// Rapproche `current` de `target` de façon fluide, indépendamment du framerate.
 fn approach(current: f32, target: f32, speed: f32, dt: f32) -> f32 {
     target + (current - target) * (-speed * dt).exp()
@@ -299,11 +320,10 @@ fn press_feedback(ui: &egui::Ui, response: &egui::Response, color: Color32) -> f
     let ctx = ui.ctx();
     let ripple_id = response.id.with("ripple");
     let now = ui.input(|i| i.time);
-    if ui.input(|i| i.pointer.any_pressed()) && response.contains_pointer() {
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+    if ui.input(|i| i.pointer.any_pressed()) && response.contains_pointer()
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
             ctx.data_mut(|d| d.insert_temp(ripple_id, (now, pos)));
         }
-    }
     if let Some((start, pos)) = ctx.data(|d| d.get_temp::<(f64, Pos2)>(ripple_id)) {
         let age = (now - start) as f32;
         const LIFE: f32 = 0.6;
@@ -342,7 +362,7 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
     let seg_w = size.x / n;
     p.rect_filled(rect, CornerRadius::same((size.y / 2.0) as u8), SURFACE);
 
-    let pos = ctx.animate_value_with_time(id.with("pos"), selected.unwrap_or(0) as f32, 0.22);
+    let pos = animate_eased(&ctx, id.with("pos"), selected.unwrap_or(0) as f32, 0.32);
     let visible = ctx.animate_bool_with_time(id.with("vis"), selected.is_some(), 0.2);
     if visible > 0.0 {
         let thumb = Rect::from_min_size(rect.min + Vec2::new(pos * seg_w, 0.0), Vec2::new(seg_w, size.y)).shrink(3.0);
@@ -587,11 +607,10 @@ fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, pre
     let p = ui.painter_at(rect.expand(8.0));
     let frac_at = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
 
-    if response.dragged() || response.is_pointer_button_down_on() {
-        if let Some(ptr) = response.interact_pointer_pos() {
+    if (response.dragged() || response.is_pointer_button_down_on())
+        && let Some(ptr) = response.interact_pointer_pos() {
             *preview = Some(frac_at(ptr.x) * duration);
         }
-    }
     let mut seek = None;
     if response.drag_stopped() || response.clicked() {
         seek = response.interact_pointer_pos().map(|ptr| frac_at(ptr.x) * duration).or(*preview);
@@ -1002,11 +1021,10 @@ impl<'a> RadioApp<'a> {
         // En mode complet, on retient la hauteur choisie par l'utilisateur.
         if matches!(previous, Some(WindowMode::Full | WindowMode::Panel)) {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            if let Some(h) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height())) {
-                if !fullscreen && h >= MIN_H {
+            if let Some(h) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()))
+                && !fullscreen && h >= MIN_H {
                     self.normal_height = h;
                 }
-            }
         }
         if previous == Some(mode) {
             return;
@@ -1660,9 +1678,17 @@ impl eframe::App for RadioApp<'_> {
         self.core.save_if_due();
         self.update_meters(dt);
         self.update_media(&ctx, dt);
-        // 60 images/s quand le son tourne, 30 sinon.
-        let live = self.core.running() || self.demo;
-        ctx.request_repaint_after(Duration::from_millis(if live { 16 } else { 33 }));
+        // Cadence : 60 images/s quand du son passe, moins quand rien ne bouge
+        // (les animations demandent elles-mêmes les images dont elles ont besoin).
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let sound = self.demo || self.out_db.iter().any(|&d| d > -55.0) || self.spectrum.iter().any(|&v| v > 0.01);
+        let interval = match (minimized, self.core.running(), sound) {
+            (true, _, _) => 250,
+            (false, true, true) => 16,
+            (false, true, false) => 33,
+            (false, false, _) => 50,
+        };
+        ctx.request_repaint_after(Duration::from_millis(interval));
 
         let full = ui.max_rect();
         let window_radius = CornerRadius::same(if self.core.visualizer { 0 } else { 12 });
