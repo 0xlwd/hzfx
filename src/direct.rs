@@ -12,7 +12,7 @@
 //! être remis même si l'app plante.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -176,63 +176,78 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     unsafe { client.Start() }.map_err(|e| format!("Capture start: {e}"))?;
     log("capture started");
 
-    // 3. Boucle de capture. Toutes les secondes : Spotify toujours là, volume
-    // toujours baissé (une nouvelle session peut apparaître), état affiché.
-    // Compensation : seulement une fois Spotify baissé (et vérifié), et 150 ms
-    // après (le temps que le son déjà en route passe). Si la capture arrive plus
-    // forte que possible une fois baissée, la compensation tombe aussitôt à 1 :
-    // au pire un court creux, jamais un son remonté de 60 dB par erreur.
+    // 3. Capture. Le thread de capture ne fait que vider la carte son : la gestion de Spotify
+    // (processus, sessions, volumes), qui prend parfois des dizaines de ms, tourne
+    // à côté. Sinon la capture déborde et le son claque.
     let quiet = quiet_level(format_float);
+    let shared = Shared::new();
+    let result = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| watch_spotify(root, quiet, &shared, stop, status));
+        let r = capture_loop(&client, &capture, event, format_float, quiet, &shared, stop, on_audio);
+        shared.done.store(true, Ordering::Relaxed);
+        let _ = watcher.join();
+        r
+    });
+    unsafe { client.Stop() }.ok();
+    result
+}
+
+/// État partagé entre la capture et la surveillance de Spotify.
+struct Shared {
+    start: Instant,
+    /// Depuis quand (ms depuis `start`) Spotify est baissé et vérifié ; u64::MAX
+    /// si ce n'est pas le cas.
+    lowered_since_ms: AtomicU64,
+    /// La capture demande une vérification immédiate.
+    recheck: AtomicBool,
+    /// Spotify fermé : la capture s'arrête.
+    gone: AtomicBool,
+    /// La capture est finie : la surveillance s'arrête.
+    done: AtomicBool,
+    /// Crête brute depuis la dernière mise à jour de l'état (bits d'un f32 ≥ 0).
+    peak_bits: AtomicU32,
+}
+
+const NOT_LOWERED: u64 = u64::MAX;
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            lowered_since_ms: AtomicU64::new(NOT_LOWERED),
+            recheck: AtomicBool::new(true),
+            gone: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            peak_bits: AtomicU32::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+}
+
+/// Vide la carte son en continu et applique la compensation.
+#[allow(clippy::too_many_arguments)]
+fn capture_loop(
+    client: &IAudioClient,
+    capture: &IAudioCaptureClient,
+    event: HANDLE,
+    format_float: bool,
+    quiet: f32,
+    shared: &Shared,
+    stop: &AtomicBool,
+    on_audio: &mut dyn FnMut(&[f32]),
+) -> Result<(), String> {
     let ceiling = quiet * 2.0;
-    let mut lowered = Lowered::NoSession;
-    let mut lowered_since: Option<Instant> = None;
-    let mut recheck = true;
+    let gain = 1.0 / quiet;
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
-    let mut peak = 0f32;
-    let mut last_check: Option<Instant> = None;
     let mut first_packet_logged = false;
     while !stop.load(Ordering::Relaxed) {
-        // Repli « volume principal » : le curseur de Spotify peut le remonter,
-        // on vérifie plus souvent.
-        let interval = if lowered == Lowered::Master { 250 } else { 1_000 };
-        if recheck || last_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(interval)) {
-            recheck = false;
-            last_check = Some(Instant::now());
-            let procs = spotify_processes();
-            if !procs.pids.contains(&root) {
-                unsafe { client.Stop() }.ok();
-                return Err("Spotify was closed. Waiting for it to come back…".into());
-            }
-            let now = lower_spotify_volume(&procs.pids, quiet);
-            if now != lowered {
-                log(&format!("Spotify volume: {now:?}"));
-            }
-            lowered = now;
-            if lowered == Lowered::NoSession {
-                lowered_since = None;
-            } else if lowered_since.is_none() {
-                lowered_since = Some(Instant::now());
-            }
-            let peak_db = 20.0 * peak.max(1e-9).log10();
-            let quiet_db = 20.0 * quiet.log10();
-            set_status(status, |s| {
-                s.capturing = true;
-                s.raw_peak_db = peak_db;
-                s.text = match lowered {
-                    Lowered::NoSession => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
-                    Lowered::Channels => format!(
-                        "Capturing Spotify, lowered by {:.0} dB through its channel levels. Spotify's own volume works normally.",
-                        -quiet_db
-                    ),
-                    Lowered::Master => format!(
-                        "Capturing Spotify, lowered by {:.0} dB through its main volume: use the Windows volume, not Spotify's.",
-                        -quiet_db
-                    ),
-                };
-            });
-            peak = 0.0;
+        if shared.gone.load(Ordering::Relaxed) {
+            unsafe { client.Stop() }.ok();
+            return Err("Spotify was closed. Waiting for it to come back…".into());
         }
-
         // SAFETY : attente bornée sur notre propre événement.
         if unsafe { WaitForSingleObject(event, 100) } != WAIT_OBJECT_0 {
             continue;
@@ -265,32 +280,83 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
                 first_packet_logged = true;
                 log(&format!("first packet: {frames} frames, flags 0x{flags:X}"));
             }
+            // Données perdues par Windows (capture pas vidée à temps).
+            if flags & 1 != 0 {
+                log("capture discontinuity (data lost)");
+            }
 
             let block_peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
-            peak = peak.max(block_peak);
-            if block_peak > ceiling && lowered_since.is_some() {
+            shared.peak_bits.fetch_max(block_peak.to_bits(), Ordering::Relaxed);
+            let since = shared.lowered_since_ms.load(Ordering::Relaxed);
+            if block_peak > ceiling && since != NOT_LOWERED {
                 // Plus fort que possible une fois baissé : Spotify n'est plus baissé
-                // (nouvelle session, curseur remonté…). Pas de compensation.
+                // (nouvelle session, volume remonté…). Pas de compensation.
                 log(&format!("capture louder than expected ({:.0} dBFS): compensation off", 20.0 * block_peak.log10()));
-                lowered_since = None;
-                recheck = true;
-            }
-            let compensate = lowered_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(150));
-            if compensate {
-                let gain = 1.0 / quiet;
+                shared.lowered_since_ms.store(NOT_LOWERED, Ordering::Relaxed);
+                shared.recheck.store(true, Ordering::Relaxed);
+            } else if since != NOT_LOWERED && shared.now_ms().saturating_sub(since) >= 150 {
                 for s in &mut buf {
                     *s *= gain;
                 }
             }
             on_audio(&buf);
         }
-        // Le détecteur a coupé la compensation : on rebaisse tout de suite.
-        if recheck {
-            continue;
-        }
     }
-    unsafe { client.Stop() }.ok();
     Ok(())
+}
+
+/// Surveille Spotify : toujours lancé, toujours baissé, et l'état affiché.
+fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, status: &Mutex<DirectStatus>) {
+    // SAFETY : COM initialisé pour ce thread, libéré à la fin.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let mut lowered = Lowered::NoSession;
+    let mut last_check: Option<Instant> = None;
+    while !stop.load(Ordering::Relaxed) && !shared.done.load(Ordering::Relaxed) {
+        // Repli « volume principal » : le curseur de Spotify peut le remonter,
+        // on vérifie plus souvent.
+        let interval = if lowered == Lowered::Master { 250 } else { 1_000 };
+        let due = last_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(interval));
+        if shared.recheck.swap(false, Ordering::Relaxed) || due {
+            last_check = Some(Instant::now());
+            let procs = spotify_processes();
+            if !procs.pids.contains(&root) {
+                shared.gone.store(true, Ordering::Relaxed);
+                break;
+            }
+            let now = lower_spotify_volume(&procs.pids, quiet);
+            if now != lowered {
+                log(&format!("Spotify volume: {now:?}"));
+            }
+            lowered = now;
+            if lowered == Lowered::NoSession {
+                shared.lowered_since_ms.store(NOT_LOWERED, Ordering::Relaxed);
+            } else if shared.lowered_since_ms.load(Ordering::Relaxed) == NOT_LOWERED {
+                shared.lowered_since_ms.store(shared.now_ms(), Ordering::Relaxed);
+            }
+            if due {
+                let peak = f32::from_bits(shared.peak_bits.swap(0, Ordering::Relaxed));
+                let peak_db = 20.0 * peak.max(1e-9).log10();
+                let quiet_db = 20.0 * quiet.log10();
+                set_status(status, |s| {
+                    s.capturing = true;
+                    s.raw_peak_db = peak_db;
+                    s.text = match lowered {
+                        Lowered::NoSession => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
+                        Lowered::Channels => format!(
+                            "Capturing Spotify, lowered by {:.0} dB through its channel levels. Spotify's own volume works normally.",
+                            -quiet_db
+                        ),
+                        Lowered::Master => format!(
+                            "Capturing Spotify, lowered by {:.0} dB through its main volume: use the Windows volume, not Spotify's.",
+                            -quiet_db
+                        ),
+                    };
+                });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { CoUninitialize() };
 }
 
 struct HandleGuard(HANDLE);
@@ -379,8 +445,9 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
             cbSize: 0,
         };
         log(&format!("Initialize ({bits}-bit)…"));
-        // 20 ms de tampon (unités de 100 ns).
-        match unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None) } {
+        // 100 ms de tampon (unités de 100 ns) : de la marge si la capture est
+        // servie en retard. En mode événement, ça n'ajoute pas de latence.
+        match unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &format, None) } {
             Ok(()) => {
                 log("Initialize ok");
                 return Ok((client, float));

@@ -247,8 +247,10 @@ impl Tracker {
 mod backend {
     use super::{decode_artwork, MediaCommand, RawTrack, Tracker};
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    use windows::core::Interface;
+    use windows::Foundation::{AsyncStatus, IAsyncInfo};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -259,6 +261,24 @@ mod backend {
 
     /// Écart entre l'époque Windows (1601) et l'époque Unix (1970), en ticks de 100 ns.
     const EPOCH_DIFF_TICKS: i64 = 116_444_736_000_000_000;
+
+    /// Attend la fin d'une opération WinRT, au plus `secs` secondes. Sans limite,
+    /// une réponse qui ne vient jamais figeait tout le suivi (affichage et boutons).
+    fn finished<I: Interface>(op: &I, secs: f32, what: &str) -> bool {
+        let Ok(info) = op.cast::<IAsyncInfo>() else { return true };
+        let deadline = Instant::now() + Duration::from_secs_f32(secs);
+        loop {
+            if !matches!(info.Status(), Ok(AsyncStatus::Started)) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                crate::crashlog::log(&format!("media: {what} timed out"));
+                let _ = info.Cancel();
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     /// Session Spotify si elle existe, sinon la session active.
     fn pick_session(manager: &Manager) -> Option<Session> {
@@ -274,20 +294,32 @@ mod backend {
     }
 
     fn load_artwork(reference: &IRandomAccessStreamReference) -> windows::core::Result<Option<super::Artwork>> {
-        let stream = reference.OpenReadAsync()?.join()?;
+        let op = reference.OpenReadAsync()?;
+        if !finished(&op, 3.0, "artwork open") {
+            return Ok(None);
+        }
+        let stream = op.join()?;
         let size = stream.Size()? as u32;
         if size == 0 {
             return Ok(None);
         }
         let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-        reader.LoadAsync(size)?.join()?;
+        let load = reader.LoadAsync(size)?;
+        if !finished(&load, 3.0, "artwork load") {
+            return Ok(None);
+        }
+        load.join()?;
         let mut bytes = vec![0u8; size as usize];
         reader.ReadBytes(&mut bytes)?;
         Ok(decode_artwork(&bytes))
     }
 
     fn read(s: &Session) -> Option<(RawTrack, Option<IRandomAccessStreamReference>)> {
-        let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let op = s.TryGetMediaPropertiesAsync().ok()?;
+        if !finished(&op, 3.0, "media properties") {
+            return None;
+        }
+        let props = op.join().ok()?;
         let title = props.Title().ok()?.to_string_lossy();
         let artist = props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default();
         let playing = s
@@ -319,13 +351,20 @@ mod backend {
         // SAFETY : initialise WinRT pour ce thread (appartement multithread).
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         let manager = loop {
-            match Manager::RequestAsync().and_then(|op| op.join()) {
+            let op = Manager::RequestAsync();
+            match op.and_then(|op| if finished(&op, 5.0, "session manager") { op.join() } else { Err(windows::core::Error::empty()) }) {
                 Ok(m) => break m,
                 Err(_) => std::thread::sleep(Duration::from_secs(5)),
             }
         };
+        let mut last_app = String::new();
         loop {
             let session = pick_session(&manager);
+            let app = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string_lossy()).unwrap_or_default();
+            if app != last_app {
+                crate::crashlog::log(&format!("media: session {}", if app.is_empty() { "none" } else { &app }));
+                last_app = app;
+            }
             let (raw, thumb) = match session.as_ref().and_then(read) {
                 Some((r, t)) => (Some(r), t),
                 None => (None, None),
@@ -342,7 +381,8 @@ mod backend {
                             // Position en ticks de 100 ns.
                             MediaCommand::Seek(t) => s.TryChangePlaybackPositionAsync((t.max(0.0) as f64 * 1e7) as i64),
                         };
-                        let _ = op.and_then(|o| o.join());
+                        let done = op.and_then(|o| if finished(&o, 3.0, "command") { o.join() } else { Ok(false) });
+                        crate::crashlog::log(&format!("media: {cmd:?} -> {done:?}"));
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}

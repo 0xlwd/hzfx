@@ -559,6 +559,8 @@ impl RadioApp<'_> {
                     note(ui, &st.text);
                     if st.capturing {
                         note(ui, &format!("Raw capture peak: {:.0} dBFS (before compensation)", st.raw_peak_db));
+                        let dropouts = self.core.meters.underruns.load(std::sync::atomic::Ordering::Relaxed);
+                        note(ui, &format!("Output dropouts since launch: {dropouts}"));
                     }
                 }
                 None => note(ui, "Direct capture is off (the sound is stopped)."),
