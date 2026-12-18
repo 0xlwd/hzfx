@@ -280,18 +280,43 @@ mod backend {
         }
     }
 
-    /// Session Spotify si elle existe, sinon la session active.
-    fn pick_session(manager: &Manager) -> Option<Session> {
-        if let Ok(sessions) = manager.GetSessions() {
-            for s in sessions {
-                let id = s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
-                // L'app de bureau Spotify s'annonce parfois sous un identifiant haché.
-                if id.to_lowercase().contains("spotify") || id == "308046B0AF4A39CB" {
-                    return Some(s);
-                }
-            }
+    /// Le lecteur à suivre : Spotify s'il se nomme ainsi, sinon celui qui joue,
+    /// sinon le dernier suivi, sinon celui que Windows désigne comme actuel.
+    /// L'app de bureau Spotify n'a pas toujours un identifiant lisible, et le
+    /// lecteur « actuel » de Windows peut être une vidéo en pause dans le
+    /// navigateur.
+    fn pick_session(manager: &Manager, last_id: &str) -> Option<Session> {
+        let sessions: Vec<Session> = manager.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
+        let id = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
+        let playing = |s: &Session| {
+            s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == Status::Playing)
+        };
+        if let Some(s) = sessions.iter().find(|s| id(s).to_lowercase().contains("spotify")) {
+            return Some(s.clone());
+        }
+        // Plusieurs lecteurs en cours : on garde celui qu'on suivait déjà.
+        let playing_now: Vec<&Session> = sessions.iter().filter(|s| playing(s)).collect();
+        if let Some(s) = playing_now.iter().find(|s| id(s) == last_id).or(playing_now.first()) {
+            return Some((*s).clone());
+        }
+        if let Some(s) = sessions.iter().find(|s| !last_id.is_empty() && id(s) == last_id) {
+            return Some(s.clone());
         }
         manager.GetCurrentSession().ok()
+    }
+
+    /// Liste des lecteurs connus de Windows (pour le journal).
+    fn describe_sessions(manager: &Manager) -> String {
+        let Ok(sessions) = manager.GetSessions() else { return "?".into() };
+        sessions
+            .into_iter()
+            .map(|s| {
+                let id = s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
+                let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == Status::Playing);
+                format!("{id}{}", if playing { " (playing)" } else { "" })
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn load_artwork(reference: &IRandomAccessStreamReference) -> windows::core::Result<Option<super::Artwork>> {
@@ -361,10 +386,14 @@ mod backend {
         let mut last_app = String::new();
         let mut last_seen = String::new();
         loop {
-            let session = pick_session(&manager);
+            let session = pick_session(&manager, &last_app);
             let app = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string_lossy()).unwrap_or_default();
             if app != last_app {
-                crate::crashlog::log(&format!("media: session {}", if app.is_empty() { "none" } else { &app }));
+                crate::crashlog::log(&format!(
+                    "media: following {} (all: {})",
+                    if app.is_empty() { "none" } else { &app },
+                    describe_sessions(&manager)
+                ));
                 last_app = app;
             }
             let (raw, thumb) = match session.as_ref().and_then(read) {
