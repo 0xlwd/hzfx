@@ -425,6 +425,15 @@ mod windows_impl {
         }
     }
 
+    /// Termine le processus tout de suite, sans décharger les bibliothèques une à
+    /// une. À n'appeler qu'une fois tout sauvé et arrêté.
+    pub fn exit_now() -> ! {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY : termine notre propre processus ; rien ne reste à écrire.
+        unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+        std::process::exit(0)
+    }
+
     /// Heure locale (0 à 23).
     pub fn local_hour() -> Option<u8> {
         // SAFETY : GetLocalTime remplit simplement la structure passée.

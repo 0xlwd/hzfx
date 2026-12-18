@@ -120,7 +120,14 @@ fn main() {
     drop(core);
     crashlog::log("quit: audio stopped");
     #[cfg(windows)]
-    if direct::restore_pending() {
-        direct::spawn_restorer();
+    {
+        if direct::restore_pending() {
+            direct::spawn_restorer();
+        }
+        // Tout est sauvé et arrêté. Une sortie normale fait décharger chaque
+        // bibliothèque (affichage, audio…), ce qui prenait plusieurs secondes après
+        // avoir ouvert la fenêtre : on termine le processus directement.
+        crashlog::log("quit: exiting");
+        platform::exit_now();
     }
 }

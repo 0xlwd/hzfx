@@ -337,13 +337,16 @@ fn capture_loop(
             let block_peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
             shared.peak_bits.fetch_max(block_peak.to_bits(), Ordering::Relaxed);
             let since = shared.lowered_since_ms.load(Ordering::Relaxed);
-            if block_peak > ceiling && since != NOT_LOWERED {
+            // Pendant les 150 ms qui suivent la baisse, du son d'avant est encore en
+            // route : la compensation n'est pas encore active, rien à surveiller.
+            let settled = since != NOT_LOWERED && shared.now_ms().saturating_sub(since) >= 150;
+            if block_peak > ceiling && settled {
                 // Plus fort que possible une fois baissé : Spotify n'est plus baissé
                 // (nouvelle session, volume remonté…). Pas de compensation.
                 log(&format!("capture louder than expected ({:.0} dBFS): compensation off", 20.0 * block_peak.log10()));
                 shared.lowered_since_ms.store(NOT_LOWERED, Ordering::Relaxed);
                 shared.recheck.store(true, Ordering::Relaxed);
-            } else if since != NOT_LOWERED && shared.now_ms().saturating_sub(since) >= 150 {
+            } else if settled {
                 for s in &mut buf {
                     *s *= gain;
                 }
