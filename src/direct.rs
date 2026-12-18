@@ -37,8 +37,11 @@ use windows::Win32::System::Variant::VT_BLOB;
 
 /// Fréquence de la capture (Windows convertit depuis celle de Spotify).
 pub const RATE: u32 = 48_000;
-/// Volume donné à Spotify dans le mélangeur : −60 dB.
-const QUIET_LEVEL: f32 = 0.001;
+/// Volume donné à Spotify dans le mélangeur : −60 dB avec une capture en
+/// flottant, −30 dB en repli 16 bits (moins de marge au-dessus du bruit).
+fn quiet_level(float: bool) -> f32 {
+    if float { 0.001 } else { 0.03 }
+}
 
 /// État affiché dans les réglages (et utile pour les retours de test).
 #[derive(Clone, Debug, Default)]
@@ -171,6 +174,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     // Compensation : seulement une fois Spotify baissé, et 150 ms après (le temps
     // que le son déjà en route passe) : au pire un court creux, jamais un son
     // remonté de 60 dB par erreur.
+    let quiet = quiet_level(format_float);
     let mut gain = 1.0f32;
     let mut lowered_at: Option<Instant> = None;
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
@@ -179,7 +183,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     let mut first_packet_logged = false;
     while !stop.load(Ordering::Relaxed) {
         if lowered_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(150)) {
-            gain = 1.0 / QUIET_LEVEL;
+            gain = 1.0 / quiet;
         }
         if last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             last_check = Some(Instant::now());
@@ -188,7 +192,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
                 unsafe { client.Stop() }.ok();
                 return Err("Spotify was closed. Waiting for it to come back…".into());
             }
-            let lowered = lower_spotify_volume(&procs.pids);
+            let lowered = lower_spotify_volume(&procs.pids, quiet);
             if lowered > 0 && lowered_at.is_none() {
                 log(&format!("Spotify lowered ({lowered} session(s))"));
                 lowered_at = Some(Instant::now());
@@ -199,7 +203,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
                 s.raw_peak_db = peak_db;
                 s.text = match lowered {
                     0 => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
-                    _ => "Capturing Spotify, lowered to −60 dB in the Windows mixer.".into(),
+                    _ => format!("Capturing Spotify, lowered to {:.0} dB in the Windows mixer.", 20.0 * quiet.log10()),
                 };
             });
             peak = 0.0;
@@ -281,7 +285,10 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
             },
         },
     };
-    let prop = PROPVARIANT {
+    // ManuallyDrop : le PROPVARIANT de `windows` appelle PropVariantClear à sa
+    // destruction, qui libérerait `params` (sur la pile) avec CoTaskMemFree.
+    // Résultat : corruption du tas et fermeture immédiate de l'app.
+    let prop = std::mem::ManuallyDrop::new(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt: VT_BLOB,
@@ -296,12 +303,12 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
                 },
             }),
         },
-    };
+    });
     let (tx, rx) = std::sync::mpsc::channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Handler(tx).into();
     log("activating process loopback");
     let operation = unsafe {
-        ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&prop), &handler)
+        ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*prop), &handler)
     }
     .map_err(|e| format!("Direct capture unavailable (Windows 10 2004 or newer needed): {e}"))?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "Direct capture: no answer from Windows.".to_string())?;
@@ -315,11 +322,11 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
     let client: IAudioClient = iface.ok_or("Direct capture: no audio client.")?.cast().map_err(|e| e.to_string())?;
     log("IAudioClient ok");
 
-    // Même configuration que l'exemple de Microsoft (ApplicationLoopback) :
-    // PCM 16 bits stéréo, conversion automatique par Windows. Le flottant n'est
-    // tenté qu'ensuite.
+    // Flottant 32 bits d'abord : Spotify étant baissé de 60 dB, des entiers 16 bits
+    // ne garderaient que ~36 dB au-dessus du bruit. En 16 bits (repli), on ne
+    // baisse Spotify que de 30 dB (voir `quiet_level`).
     let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
-    for float in [false, true] {
+    for float in [true, false] {
         let bits: u16 = if float { 32 } else { 16 };
         let format = WAVEFORMATEX {
             wFormatTag: if float { 3 } else { 1 },
@@ -394,9 +401,9 @@ fn spotify_volumes(pids: &[u32]) -> Vec<ISimpleAudioVolume> {
     out
 }
 
-/// Baisse Spotify à −60 dB (en notant son volume d'avant) ; renvoie le nombre de
-/// sessions concernées.
-fn lower_spotify_volume(pids: &[u32]) -> usize {
+/// Baisse Spotify au niveau `quiet` (en notant son volume d'avant) ; renvoie le
+/// nombre de sessions concernées.
+fn lower_spotify_volume(pids: &[u32], quiet: f32) -> usize {
     let volumes = spotify_volumes(pids);
     for v in &volumes {
         // SAFETY : interface valide obtenue juste avant.
@@ -404,11 +411,11 @@ fn lower_spotify_volume(pids: &[u32]) -> usize {
             let current = v.GetMasterVolume().unwrap_or(1.0);
             let muted = v.GetMute().map(|m| m.as_bool()).unwrap_or(false);
             // On note le volume d'origine une seule fois (pas notre −60 dB).
-            if restore_path().is_some_and(|p| !p.exists()) && (current - QUIET_LEVEL).abs() > 1e-4 {
+            if restore_path().is_some_and(|p| !p.exists()) && (current - quiet).abs() > 1e-4 {
                 save_restore(current, muted);
             }
-            if (current - QUIET_LEVEL).abs() > 1e-5 {
-                let _ = v.SetMasterVolume(QUIET_LEVEL, std::ptr::null());
+            if (current - quiet).abs() > 1e-5 {
+                let _ = v.SetMasterVolume(quiet, std::ptr::null());
             }
             if muted {
                 let _ = v.SetMute(false, std::ptr::null());

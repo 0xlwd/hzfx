@@ -558,7 +558,7 @@ impl RadioApp<'_> {
                 Some(st) => {
                     note(ui, &st.text);
                     if st.capturing {
-                        note(ui, &format!("Raw capture peak: {:.0} dBFS (before the +60 dB compensation)", st.raw_peak_db));
+                        note(ui, &format!("Raw capture peak: {:.0} dBFS (before compensation)", st.raw_peak_db));
                     }
                 }
                 None => note(ui, "Direct capture is off (the sound is stopped)."),
