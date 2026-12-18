@@ -837,6 +837,9 @@ impl<'a> RadioApp<'a> {
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         cc.egui_ctx.set_global_style(style);
         install_fonts(&cc.egui_ctx);
+        // Un clic dans le menu de l'icône (ou le raccourci) réveille la fenêtre.
+        let ctx = cc.egui_ctx.clone();
+        platform::set_waker(Some(Box::new(move || ctx.request_repaint())));
 
         set_accent_now(ACCENTS[core.accent % ACCENTS.len()].1);
         let mut s = core.settings;
@@ -1698,6 +1701,7 @@ impl<'a> RadioApp<'a> {
 /// Fermer la fenêtre pendant un test à l'aveugle remet les réglages d'avant.
 impl Drop for RadioApp<'_> {
     fn drop(&mut self) {
+        platform::set_waker(None);
         self.stop_blind_test();
     }
 }

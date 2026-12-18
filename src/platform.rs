@@ -90,8 +90,84 @@ mod windows_impl {
         false
     }
 
+    // --- Événements de l'icône, du menu et du raccourci ------------------------
+    //
+    // Avec la fenêtre ouverte, la boucle de la fenêtre dort tant qu'il ne lui
+    // arrive rien : un clic sur « Quit » dans le menu n'était vu qu'au prochain
+    // survol de la fenêtre. Les événements passent donc par des gestionnaires qui
+    // les rangent dans nos files, puis réveillent la fenêtre.
+
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    type Waker = Box<dyn Fn() + Send + Sync>;
+
+    struct Queues {
+        menu: (Mutex<Sender<MenuEvent>>, Mutex<Receiver<MenuEvent>>),
+        tray: (Mutex<Sender<TrayIconEvent>>, Mutex<Receiver<TrayIconEvent>>),
+        hotkey: (Mutex<Sender<GlobalHotKeyEvent>>, Mutex<Receiver<GlobalHotKeyEvent>>),
+        waker: Mutex<Option<Waker>>,
+    }
+
+    fn queues() -> &'static Queues {
+        static QUEUES: OnceLock<Queues> = OnceLock::new();
+        fn pair<T>() -> (Mutex<Sender<T>>, Mutex<Receiver<T>>) {
+            let (tx, rx) = channel();
+            (Mutex::new(tx), Mutex::new(rx))
+        }
+        QUEUES.get_or_init(|| {
+            Queues {
+                menu: pair(),
+                tray: pair(),
+                hotkey: pair(),
+                waker: Mutex::new(None),
+            }
+        })
+    }
+
+    fn wake() {
+        if let Ok(waker) = queues().waker.lock()
+            && let Some(w) = waker.as_ref()
+        {
+            w();
+        }
+    }
+
+    /// Fonction qui réveille la fenêtre (None quand elle se ferme).
+    pub fn set_waker(waker: Option<Waker>) {
+        if let Ok(mut w) = queues().waker.lock() {
+            *w = waker;
+        }
+    }
+
+    fn install_event_handlers() {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(|e: MenuEvent| {
+            if let Ok(tx) = queues().menu.0.lock() {
+                let _ = tx.send(e);
+            }
+            wake();
+        })));
+        TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| {
+            if let Ok(tx) = queues().tray.0.lock() {
+                let _ = tx.send(e);
+            }
+            wake();
+        }));
+        GlobalHotKeyEvent::set_event_handler(Some(|e: GlobalHotKeyEvent| {
+            if let Ok(tx) = queues().hotkey.0.lock() {
+                let _ = tx.send(e);
+            }
+            wake();
+        }));
+    }
+
+    fn try_recv<T>(rx: &Mutex<Receiver<T>>) -> Option<T> {
+        rx.lock().ok()?.try_recv().ok()
+    }
+
     impl Platform {
         pub fn new(radio_on: bool) -> Result<Self, String> {
+            install_event_handlers();
             let open = MenuItem::new("Open Radio FX", true, None);
             let radio_item = CheckMenuItem::new("Radio sound", true, radio_on, None);
             let quit = MenuItem::new("Quit", true, None);
@@ -136,7 +212,8 @@ mod windows_impl {
         /// Événements en attente, sans bloquer. Les messages Windows sont pompés par
         /// la boucle de la fenêtre quand elle est ouverte, ou par `wait`.
         pub fn poll(&self) -> Option<PlatformEvent> {
-            if let Ok(e) = MenuEvent::receiver().try_recv() {
+            let q = queues();
+            if let Some(e) = try_recv(&q.menu.1) {
                 if e.id == self.open_id {
                     return Some(PlatformEvent::Show);
                 }
@@ -147,7 +224,7 @@ mod windows_impl {
                     return Some(PlatformEvent::ToggleRadio);
                 }
             }
-            while let Ok(e) = TrayIconEvent::receiver().try_recv() {
+            while let Some(e) = try_recv(&q.tray.1) {
                 let open = matches!(
                     e,
                     TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
@@ -157,7 +234,7 @@ mod windows_impl {
                     return Some(PlatformEvent::Show);
                 }
             }
-            while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+            while let Some(e) = try_recv(&q.hotkey.1) {
                 if e.id == self.hotkey_id && e.state == HotKeyState::Pressed {
                     return Some(PlatformEvent::ToggleRadio);
                 }
@@ -529,6 +606,8 @@ mod fallback {
     pub fn trim_memory() {}
 
     pub fn spawn_volume_watcher(_params: std::sync::Arc<crate::params::Params>) {}
+
+    pub fn set_waker(_waker: Option<Box<dyn Fn() + Send + Sync>>) {}
 
     /// Boutons de l'aperçu de la barre des tâches : Windows seulement.
     pub struct ThumbBar;
