@@ -156,6 +156,13 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
         std::thread::sleep(Duration::from_millis(1_000));
     };
 
+    // Une capture précédente (ancienne version, arrêt brutal, mise à jour) a pu
+    // laisser Spotify baissé : on remet d'abord ses volumes d'origine, sinon il
+    // serait baissé deux fois.
+    if restore_pending() {
+        restore_spotify_volume();
+    }
+
     // 2. Ouvrir la capture de son arbre de processus.
     // SAFETY : appels COM / Win32 sur des objets qu'on vient de créer.
     let (client, format_float) = unsafe { open_loopback(root) }?;
