@@ -2,7 +2,7 @@ name: Build Windows
 
 on:
   push:
-    branches: [main, direct-capture]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -44,6 +44,13 @@ jobs:
           gh release upload "$RADIO_FX_CHANNEL" target/release/radio-fx.exe --clobber
           # Le commit dans les notes permet à l'app de savoir si elle est à jour.
           gh release edit "$RADIO_FX_CHANNEL" --notes "commit: $GITHUB_SHA"
+          # Les versions de test de la capture directe suivent la release
+          # « experimental » : on y met aussi le build principal, pour qu'elles
+          # passent d'elles-mêmes sur « latest » à leur prochaine mise à jour.
+          if [ "$RADIO_FX_CHANNEL" = latest ] && gh release view experimental >/dev/null 2>&1; then
+            gh release upload experimental target/release/radio-fx.exe --clobber
+            gh release edit experimental --notes "commit: $GITHUB_SHA"
+          fi
 
   macos:
     # Après Windows : c'est ce job qui crée la release « latest ». Pas de build
