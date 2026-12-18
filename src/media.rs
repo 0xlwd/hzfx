@@ -285,7 +285,8 @@ mod backend {
         if let Ok(sessions) = manager.GetSessions() {
             for s in sessions {
                 let id = s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
-                if id.to_lowercase().contains("spotify") {
+                // L'app de bureau Spotify s'annonce parfois sous un identifiant haché.
+                if id.to_lowercase().contains("spotify") || id == "308046B0AF4A39CB" {
                     return Some(s);
                 }
             }
@@ -358,6 +359,7 @@ mod backend {
             }
         };
         let mut last_app = String::new();
+        let mut last_seen = String::new();
         loop {
             let session = pick_session(&manager);
             let app = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string_lossy()).unwrap_or_default();
@@ -369,6 +371,15 @@ mod backend {
                 Some((r, t)) => (Some(r), t),
                 None => (None, None),
             };
+            // Diagnostic : ce que Windows renvoie, à chaque changement.
+            let seen = raw.as_ref().map_or_else(
+                || "nothing".to_string(),
+                |r| format!("\"{}\" by \"{}\", playing {}", r.title, r.artist, r.playing),
+            );
+            if seen != last_seen {
+                crate::crashlog::log(&format!("media: read {seen}"));
+                last_seen = seen;
+            }
             tracker.update(raw, || thumb.and_then(|t| load_artwork(&t).ok().flatten()));
 
             match commands.recv_timeout(Duration::from_millis(500)) {
