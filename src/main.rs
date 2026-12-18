@@ -39,6 +39,12 @@ fn native_options() -> eframe::NativeOptions {
 
 fn main() {
     crashlog::install();
+    // Processus de secours : remet le volume de Spotify à son retour (voir direct.rs).
+    #[cfg(windows)]
+    if std::env::args().any(|a| a == "--restore-spotify") {
+        direct::restorer_main();
+        return;
+    }
     // Une seule instance : relancer l'exe ramène simplement la fenêtre existante.
     // Après une mise à jour, l'ancienne version est en train de quitter : on attend.
     let updated = std::env::args().any(|a| a == "--updated");
@@ -105,4 +111,11 @@ fn main() {
         }
     }
     core.save_now();
+    // Arrêter la capture directe remet le volume de Spotify… s'il est lancé.
+    // Sinon, un processus de secours attend son retour.
+    drop(core);
+    #[cfg(windows)]
+    if direct::restore_pending() {
+        direct::spawn_restorer();
+    }
 }

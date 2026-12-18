@@ -22,7 +22,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     eConsole, eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient,
-    IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+    IAudioClient, IAudioSessionControl, IAudioSessionControl2, AudioSessionStateExpired, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
     IChannelAudioVolume, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -143,17 +143,24 @@ fn set_status(status: &Mutex<DirectStatus>, f: impl FnOnce(&mut DirectStatus)) {
 
 fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<DirectStatus>) -> Result<(), String> {
     // 1. Attendre Spotify.
+    let mut silence = SilenceClock::new();
+    let mut last_look: Option<Instant> = None;
     let root = loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let procs = spotify_processes();
-        if let Some(root) = procs.root {
-            log(&format!("Spotify found: root pid {root}, all {:?}", procs.pids));
-            break root;
+        if last_look.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            last_look = Some(Instant::now());
+            let procs = spotify_processes();
+            if let Some(root) = procs.root {
+                log(&format!("Spotify found: root pid {root}, all {:?}", procs.pids));
+                break root;
+            }
+            set_status(status, |s| s.text = "Waiting for Spotify…".into());
         }
-        set_status(status, |s| s.text = "Waiting for Spotify…".into());
-        std::thread::sleep(Duration::from_millis(1_000));
+        // Du silence en attendant, pour que la sortie ne se vide pas.
+        silence.feed(on_audio);
+        std::thread::sleep(Duration::from_millis(20));
     };
 
     // Une capture précédente (ancienne version, arrêt brutal, mise à jour) a pu
@@ -190,6 +197,38 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     });
     unsafe { client.Stop() }.ok();
     result
+}
+
+/// Envoie du silence cadencé sur l'horloge quand Spotify n'envoie rien (pause,
+/// fermé, pas encore lancé), comme le ferait un câble virtuel : sans ça, la
+/// sortie se vide et compte une coupure toutes les 10 ms.
+struct SilenceClock {
+    since: Option<Instant>,
+    sent: u64,
+    buf: Vec<f32>,
+}
+
+impl SilenceClock {
+    fn new() -> Self {
+        Self { since: None, sent: 0, buf: Vec::new() }
+    }
+
+    fn feed(&mut self, on_audio: &mut dyn FnMut(&[f32])) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let due = (since.elapsed().as_secs_f64() * RATE as f64) as u64;
+        let frames = due.saturating_sub(self.sent).min(RATE as u64 / 10);
+        if frames > 0 {
+            self.sent += frames;
+            self.buf.clear();
+            self.buf.resize(frames as usize * 2, 0.0);
+            on_audio(&self.buf);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.since = None;
+        self.sent = 0;
+    }
 }
 
 /// État partagé entre la capture et la surveillance de Spotify.
@@ -244,8 +283,7 @@ fn capture_loop(
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
     let mut first_packet_logged = false;
     let mut last_data = Instant::now();
-    let mut silence_since: Option<Instant> = None;
-    let mut silence_sent = 0u64;
+    let mut silence = SilenceClock::new();
     while !stop.load(Ordering::Relaxed) {
         if shared.gone.load(Ordering::Relaxed) {
             unsafe { client.Stop() }.ok();
@@ -253,27 +291,16 @@ fn capture_loop(
         }
         // SAFETY : attente bornée sur notre propre événement.
         if unsafe { WaitForSingleObject(event, 20) } != WAIT_OBJECT_0 {
-            // Spotify en pause ou fermé : Windows n'envoie plus rien du tout. Comme
-            // un câble virtuel, on envoie alors du silence en temps réel, sinon la
-            // sortie se vide (une coupure comptée toutes les 10 ms). Seulement
-            // après 50 ms sans rien : un paquet un peu en retard ne doit pas faire
-            // insérer un blanc en pleine musique.
+            // Spotify en pause : Windows n'envoie plus rien du tout. Du silence,
+            // mais seulement après 50 ms sans rien : un paquet un peu en retard ne
+            // doit pas faire insérer un blanc en pleine musique.
             if last_data.elapsed() >= Duration::from_millis(50) {
-                let since = *silence_since.get_or_insert_with(Instant::now);
-                let due = (since.elapsed().as_secs_f64() * RATE as f64) as u64;
-                let frames = due.saturating_sub(silence_sent).min(RATE as u64 / 10);
-                if frames > 0 {
-                    silence_sent += frames;
-                    buf.clear();
-                    buf.resize(frames as usize * 2, 0.0);
-                    on_audio(&buf);
-                }
+                silence.feed(on_audio);
             }
             continue;
         }
         last_data = Instant::now();
-        silence_since = None;
-        silence_sent = 0;
+        silence.reset();
         loop {
             let frames_ready = unsafe { capture.GetNextPacketSize() }.map_err(|e| format!("Capture: {e}"))?;
             if frames_ready == 0 {
@@ -332,8 +359,16 @@ fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, stat
     // SAFETY : COM initialisé pour ce thread, libéré à la fin.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut lowered = Lowered::NoSession;
+    let mut sessions: Vec<Session> = Vec::new();
     let mut last_check: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) && !shared.done.load(Ordering::Relaxed) {
+        // Spotify se ferme : on remet ses volumes tout de suite, sur ses sessions
+        // qui viennent d'expirer. Une fois Spotify fermé, Windows garderait son
+        // volume baissé pour la prochaine fois.
+        if sessions.iter().any(Session::expired) {
+            restore_sessions(&sessions);
+            sessions.clear();
+        }
         // Repli « volume principal » : le curseur de Spotify peut le remonter,
         // on vérifie plus souvent.
         let interval = if lowered == Lowered::Master { 250 } else { 1_000 };
@@ -345,7 +380,8 @@ fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, stat
                 shared.gone.store(true, Ordering::Relaxed);
                 break;
             }
-            let now = lower_spotify_volume(&procs.pids, quiet);
+            let (now, current) = lower_spotify_volume(&procs.pids, quiet);
+            sessions = current;
             if now != lowered {
                 log(&format!("Spotify volume: {now:?}"));
             }
@@ -513,8 +549,17 @@ fn spotify_processes() -> SpotifyProcesses {
 /// réglages : le volume principal (celui que bouge le curseur de Spotify) et les
 /// volumes par canal (que Spotify ne touche pas).
 struct Session {
+    control: IAudioSessionControl,
     master: ISimpleAudioVolume,
     channels: Option<IChannelAudioVolume>,
+}
+
+impl Session {
+    /// La session a expiré : son processus vient de se fermer.
+    fn expired(&self) -> bool {
+        // SAFETY : interface valide.
+        unsafe { self.control.GetState() }.is_ok_and(|st| st == AudioSessionStateExpired)
+    }
 }
 
 fn spotify_sessions(pids: &[u32]) -> Vec<Session> {
@@ -531,7 +576,8 @@ fn spotify_sessions(pids: &[u32]) -> Vec<Session> {
             if control2.GetProcessId().is_ok_and(|pid| pids.contains(&pid))
                 && let Ok(master) = control.cast::<ISimpleAudioVolume>()
             {
-                out.push(Session { master, channels: control.cast::<IChannelAudioVolume>().ok() });
+                let channels = control.cast::<IChannelAudioVolume>().ok();
+                out.push(Session { control, master, channels });
             }
         }
     }
@@ -551,10 +597,10 @@ enum Lowered {
 
 /// Baisse Spotify au niveau `quiet` (en notant ses volumes d'avant), de
 /// préférence par les volumes par canal.
-fn lower_spotify_volume(pids: &[u32], quiet: f32) -> Lowered {
+fn lower_spotify_volume(pids: &[u32], quiet: f32) -> (Lowered, Vec<Session>) {
     let sessions = spotify_sessions(pids);
     if sessions.is_empty() {
-        return Lowered::NoSession;
+        return (Lowered::NoSession, sessions);
     }
     let mut result = Lowered::Channels;
     for session in &sessions {
@@ -586,7 +632,7 @@ fn lower_spotify_volume(pids: &[u32], quiet: f32) -> Lowered {
             }
         }
     }
-    result
+    (result, sessions)
 }
 
 fn join(values: &[f32]) -> String {
@@ -611,13 +657,24 @@ fn save_restore_once(line: &str) {
 /// on les avait baissés (fichier de sauvegarde présent). À appeler aussi au
 /// lancement : rattrape un arrêt brutal.
 pub fn restore_spotify_volume() {
-    let Some(path) = restore_path() else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let sessions = spotify_sessions(&spotify_processes().pids);
+    // Spotify fermé (ou pas encore de son) : on garde le fichier pour réessayer.
+    if restore_sessions(&sessions)
+        && let Some(path) = restore_path()
+    {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Remet les volumes notés sur ces sessions. Renvoie false s'il n'y avait rien à
+/// remettre ou aucune session.
+fn restore_sessions(sessions: &[Session]) -> bool {
+    let Some(path) = restore_path() else { return false };
+    let Ok(text) = std::fs::read_to_string(&path) else { return false };
     let mut parts = text.split_whitespace();
     let kind = parts.next().unwrap_or("");
     let values: Vec<&str> = parts.collect();
-    let sessions = spotify_sessions(&spotify_processes().pids);
-    for session in &sessions {
+    for session in sessions {
         // SAFETY : interfaces valides.
         unsafe {
             match kind {
@@ -643,10 +700,40 @@ pub fn restore_spotify_volume() {
             }
         }
     }
-    // Spotify fermé (ou pas encore de son) : on garde le fichier pour réessayer.
-    if !sessions.is_empty() {
-        let _ = std::fs::remove_file(&path);
-        log(&format!("Spotify volume restored ({kind})"));
+    if sessions.is_empty() {
+        return false;
+    }
+    log(&format!("Spotify volume restored ({kind}, {} session(s))", sessions.len()));
+    true
+}
+
+/// Processus de secours, lancé quand Radio FX quitte alors que Spotify est fermé
+/// et encore baissé (Windows garde le volume de chaque app) : attend le retour de
+/// Spotify, remet ses volumes, puis s'arrête. Sans fenêtre.
+pub fn restorer_main() {
+    log("restorer: waiting for Spotify to restore its volume");
+    // SAFETY : COM initialisé pour ce thread, libéré à la fin.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let deadline = Instant::now() + Duration::from_secs(12 * 3600);
+    while restore_pending() && Instant::now() < deadline {
+        restore_spotify_volume();
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    log("restorer: done");
+    unsafe { CoUninitialize() };
+}
+
+/// Lance le processus de secours (voir `restorer_main`).
+pub fn spawn_restorer() {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Ok(exe) = std::env::current_exe() {
+        let spawned = std::process::Command::new(exe)
+            .arg("--restore-spotify")
+            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+            .spawn();
+        log(&format!("restorer spawned: {}", spawned.is_ok()));
     }
 }
 

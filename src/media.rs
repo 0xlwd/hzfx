@@ -246,6 +246,7 @@ impl Tracker {
 #[cfg(windows)]
 mod backend {
     use super::{decode_artwork, MediaCommand, RawTrack, Tracker};
+    use std::collections::HashMap;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -280,32 +281,50 @@ mod backend {
         }
     }
 
-    /// Le lecteur à suivre : Spotify s'il se nomme ainsi, sinon celui qui joue,
-    /// sinon le dernier suivi (même d'un lancement à l'autre). Le lecteur
-    /// « actuel » de Windows ne sert qu'au tout premier lancement.
-    /// L'app de bureau Spotify n'a pas toujours un identifiant lisible, et le
-    /// lecteur « actuel » de Windows peut être une vidéo en pause dans le
-    /// navigateur.
-    fn pick_session(manager: &Manager, last_id: &str) -> Option<Session> {
+    /// Le lecteur à suivre, dans l'ordre :
+    /// 1. Spotify, s'il se nomme ainsi (l'app de bureau n'a pas toujours un
+    ///    identifiant lisible) ;
+    /// 2. un lecteur qui vient de se lancer (on lance Spotify pendant qu'une
+    ///    vidéo joue : c'est Spotify qu'on veut voir) ;
+    /// 3. celui qu'on suivait, s'il joue encore ;
+    /// 4. un autre qui joue ;
+    /// 5. celui qu'on suivait (en pause), même d'un lancement à l'autre ;
+    /// 6. au tout premier lancement, celui que Windows désigne comme actuel.
+    fn pick_session(manager: &Manager, last_id: &str, was_playing: &mut HashMap<String, bool>) -> Option<Session> {
         let sessions: Vec<Session> = manager.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
         let id = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
         let playing = |s: &Session| {
             s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == Status::Playing)
         };
-        if let Some(s) = sessions.iter().find(|s| id(s).to_lowercase().contains("spotify")) {
-            return Some(s.clone());
+        let states: Vec<(String, bool)> = sessions.iter().map(|s| (id(s), playing(s))).collect();
+        // Lecteur qui joue et ne jouait pas au tour d'avant (ou qui vient
+        // d'apparaître). Pas au premier tour : on ne sait pas encore qui jouait.
+        let first_poll = was_playing.is_empty();
+        let just_started = if first_poll {
+            None
+        } else {
+            states.iter().position(|(i, p)| *p && was_playing.get(i) != Some(&true))
+        };
+        *was_playing = states.iter().cloned().collect();
+
+        if let Some(i) = states.iter().position(|(i, _)| i.to_lowercase().contains("spotify")) {
+            return Some(sessions[i].clone());
         }
-        // Plusieurs lecteurs en cours : on garde celui qu'on suivait déjà.
-        let playing_now: Vec<&Session> = sessions.iter().filter(|s| playing(s)).collect();
-        if let Some(s) = playing_now.iter().find(|s| id(s) == last_id).or(playing_now.first()) {
-            return Some((*s).clone());
+        if let Some(i) = just_started {
+            return Some(sessions[i].clone());
+        }
+        if let Some(i) = states.iter().position(|(i, p)| *p && i == last_id) {
+            return Some(sessions[i].clone());
+        }
+        if let Some(i) = states.iter().position(|(_, p)| *p) {
+            return Some(sessions[i].clone());
         }
         if last_id.is_empty() {
             return manager.GetCurrentSession().ok();
         }
         // Le dernier lecteur suivi (en pause), sinon rien : pas une vidéo en pause
         // dans le navigateur quand on ferme Spotify.
-        sessions.iter().find(|s| id(s) == last_id).cloned()
+        states.iter().position(|(i, _)| i == last_id).map(|i| sessions[i].clone())
     }
 
     /// Dernier lecteur suivi, gardé d'un lancement à l'autre.
@@ -393,12 +412,13 @@ mod backend {
         };
         let mut last_app = String::new();
         let mut last_seen = String::new();
+        let mut was_playing: HashMap<String, bool> = HashMap::new();
         let mut remembered = remembered_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         loop {
-            let session = pick_session(&manager, &remembered);
+            let session = pick_session(&manager, &remembered, &mut was_playing);
             let app = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string_lossy()).unwrap_or_default();
             if app != last_app {
                 crate::crashlog::log(&format!(
