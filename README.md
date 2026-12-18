@@ -14,7 +14,9 @@ Mac:      Spotify ──► BlackHole ──► Radio FX ──► Headphones / 
 1. Download `radio-fx.exe` from the **latest** release and run it. Nothing else to install (Windows 10 version 2004 or newer).
 2. Play a song in Spotify. The input in **Settings** is **Spotify (direct)**.
 
-**How the direct capture works.** Windows can capture one app's sound, but only *after* its volume in the mixer, and Spotify keeps playing in your headphones too. So Radio FX lowers Spotify by 60 dB through its per-channel levels in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which Radio FX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. Spotify's levels come back when Spotify closes, when you quit Radio FX or switch to a cable, and at the next launch after a crash. If Radio FX quits while Spotify is closed, a small hidden helper waits for Spotify to restore them.
+Other music apps work too: Deezer, Apple Music, iTunes, TIDAL, Amazon Music, Qobuz, YouTube Music (desktop app), Media Player, foobar2000, MusicBee, AIMP, Winamp and VLC. They show up in **Settings > Input** while they run (**Refresh the list** if needed). Only the chosen app goes through Radio FX; everything else on the PC plays as usual.
+
+**How the direct capture works** (with Spotify as the example). Windows can capture one app's sound, but only *after* its volume in the mixer, and Spotify keeps playing in your headphones too. So Radio FX lowers Spotify by 60 dB through its per-channel levels in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which Radio FX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. Spotify's levels come back when Spotify closes, when you quit Radio FX or switch to a cable, and at the next launch after a crash. If Radio FX quits while Spotify is closed, a small hidden helper waits for Spotify to restore them.
 
 **With a virtual cable instead (optional).** Install [VB-CABLE](https://vb-audio.com/Cable/), set Spotify's output to **CABLE Input** in **Windows Settings > System > Sound > Volume mixer**, then pick **CABLE Output** as the input in Radio FX. The cable and the output can run at different sample rates: Radio FX converts between them.
 
@@ -122,7 +124,7 @@ src/
 │   ├── eq_graph.rs    Frequency graph and EQ points
 │   └── visualizer.rs  Fullscreen visualizer
 ├── audio.rs       Capture and playback (cpal / WASAPI), ring buffer, clock drift
-├── direct.rs      Direct capture of Spotify on Windows (process loopback)
+├── direct.rs      Direct capture of a music app on Windows (process loopback)
 ├── crashlog.rs    Diagnostic log (radio-fx.log in the settings folder)
 ├── platform.rs    System tray, global hotkey, launch at startup, system volume (Windows)
 ├── config.rs      Saves the settings

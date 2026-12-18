@@ -515,19 +515,23 @@ impl RadioApp<'_> {
             let core = &mut *self.core;
             ui.add(egui::Label::new(egui::RichText::new("Input").color(MUTED)).extend());
             let current = if core.direct {
-                DIRECT_LABEL.to_string()
+                format!("{} (direct)", core.direct_app_name())
             } else {
                 core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone())
             };
             egui::ComboBox::from_id_salt("input").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
-                if cfg!(windows) && ui.selectable_label(core.direct, DIRECT_LABEL).clicked() && !core.direct {
-                    switch_direct = Some(true);
+                // Apps de musique capturées directement (Windows), puis les entrées audio.
+                for &(id, name) in &core.direct_choices {
+                    let selected = core.direct && core.direct_app == id;
+                    if ui.selectable_label(selected, format!("{name} (direct)")).clicked() && !selected {
+                        switch_direct = Some(Some(id));
+                    }
                 }
                 for (i, d) in core.inputs.iter().enumerate() {
                     if ui.selectable_label(!core.direct && core.sel_in == Some(i), &d.name).clicked() {
                         core.sel_in = Some(i);
                         if core.direct {
-                            switch_direct = Some(false);
+                            switch_direct = Some(None);
                         } else {
                             restart = true;
                         }
@@ -549,8 +553,8 @@ impl RadioApp<'_> {
         if let Some(i) = new_output {
             self.core.switch_output(i);
         }
-        if let Some(on) = switch_direct {
-            self.core.set_direct(on);
+        if let Some(app) = switch_direct {
+            self.core.set_direct(app);
         }
         #[cfg(windows)]
         if self.core.direct {
@@ -565,11 +569,14 @@ impl RadioApp<'_> {
                 }
                 None => note(ui, "Direct capture is off (the sound is stopped)."),
             }
+            let app = self.core.direct_app_name();
             note(
                 ui,
-                "Radio FX captures Spotify directly, without a virtual cable. It lowers Spotify by 60 dB \
-                 in the Windows mixer (inaudible) and compensates in the capture. Spotify should play \
-                 to the default output.",
+                &format!(
+                    "Radio FX captures {app} directly, without a virtual cable. It lowers {app} by 60 dB \
+                     in the Windows mixer (inaudible) and compensates in the capture. Other music apps \
+                     show up in the list while they run (Refresh the list)."
+                ),
             );
         }
         if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
@@ -729,6 +736,3 @@ fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Gal
 fn hour_value(h: &mut u8) -> egui::DragValue<'_> {
     egui::DragValue::new(h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{:02}:00", v as u8))
 }
-
-/// Nom de l'entrée « capture directe » dans la liste.
-const DIRECT_LABEL: &str = "Spotify (direct)";

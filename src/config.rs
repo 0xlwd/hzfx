@@ -86,8 +86,10 @@ pub struct Config {
     pub profiles: Vec<OutputProfile>,
     /// Réglages à remettre à la fin de la nuit (preset Night automatique).
     pub night_restore: Option<Tone>,
-    /// Capture directe de Spotify au lieu du câble virtuel (expérimental).
+    /// Capture directe d'une app de musique au lieu du câble virtuel.
     pub direct_capture: bool,
+    /// App capturée (identifiant, « spotify » par défaut).
+    pub direct_app: String,
 }
 
 impl Default for Config {
@@ -102,6 +104,7 @@ impl Default for Config {
             headphone_source: None,
             night_restore: None,
             direct_capture: false,
+            direct_app: "spotify".into(),
             custom_presets: Vec::new(),
             translucent: true,
             follow_default: true,
@@ -223,6 +226,7 @@ impl Config {
                 "night_end" => s.night_end = value.parse::<u8>().unwrap_or(s.night_end).min(23),
                 "night_restore" => c.night_restore = Tone::from_csv(value),
                 "direct_capture" => c.direct_capture = flag().unwrap_or(false),
+                "direct_app" if !value.is_empty() => c.direct_app = value.to_string(),
                 "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
                 "user_eq" => {
                     let bands = bands_from_string(value);
@@ -268,7 +272,7 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ndirect_capture = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ndirect_capture = {}\ndirect_app = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
             s.loudness,
             s.station.index(),
@@ -278,6 +282,7 @@ impl Config {
             s.night_end,
             self.night_restore.map(|t| t.to_csv()).unwrap_or_default(),
             self.direct_capture,
+            self.direct_app,
             self.translucent,
             self.follow_default,
             self.per_output,
@@ -332,6 +337,7 @@ mod tests {
         c.settings.night_start = 22;
         c.night_restore = Some(c.settings.tone());
         c.direct_capture = true;
+        c.direct_app = "deezer".into();
         assert_eq!(Config::parse(&c.serialize()), c);
         // Les profils des anciennes versions (8 champs) restent lisibles.
         let old = "profile = Casque|0,4,3,0.6,0.4,1.15,0.25,0.35|true||false|0||";

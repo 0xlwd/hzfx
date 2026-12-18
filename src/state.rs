@@ -62,8 +62,12 @@ pub struct Core {
     night_restore: Option<Tone>,
     night_active: Option<bool>,
     night_check: Option<Instant>,
-    /// Capture directe de Spotify au lieu du câble virtuel (Windows, expérimental).
+    /// Capture directe d'une app de musique au lieu du câble virtuel (Windows).
     pub direct: bool,
+    /// App capturée (identifiant de `direct::MUSIC_APPS`).
+    pub direct_app: String,
+    /// Apps proposées dans la liste des entrées : (identifiant, nom).
+    pub direct_choices: Vec<(&'static str, &'static str)>,
     #[cfg_attr(not(windows), allow(dead_code))]
     restore_check: Instant,
     saved: Config,
@@ -110,6 +114,8 @@ impl Core {
             night_active: None,
             night_check: None,
             direct: cfg!(windows) && saved.direct_capture,
+            direct_app: saved.direct_app.clone(),
+            direct_choices: Vec::new(),
             restore_check: Instant::now(),
             saved,
             dirty_since: None,
@@ -131,8 +137,9 @@ impl Core {
         // Un arrêt brutal pendant la capture directe a pu laisser Spotify très bas.
         #[cfg(windows)]
         if !core.direct {
-            crate::direct::restore_spotify_volume_now();
+            crate::direct::restore_volumes_now();
         }
+        crate::media::set_preferred_app(&core.direct_media_key());
         core.params.user_eq.set(core.user_eq.clone());
         core.params.headphone.set(core.headphone.clone());
         core.refresh_devices();
@@ -171,11 +178,19 @@ impl Core {
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("blackhole")))
             .or_else(|| self.inputs.iter().position(|d| is_cable(&d.name)));
 
-        // Windows sans câble virtuel : capture directe de Spotify, rien à installer.
+        // Windows sans câble virtuel : capture directe, rien à installer.
         #[cfg(windows)]
         if self.sel_in.is_none() && !self.direct {
             self.direct = true;
-            crate::crashlog::log("no virtual cable: direct capture of Spotify");
+            crate::crashlog::log("no virtual cable: direct capture");
+        }
+        // Apps de musique proposées : Spotify, celle choisie, et celles lancées.
+        #[cfg(windows)]
+        {
+            use crate::direct::{app_by_id, running_apps, MUSIC_APPS};
+            let mut ids = vec![MUSIC_APPS[0].id, app_by_id(&self.direct_app).id];
+            ids.extend(running_apps().iter().map(|a| a.id));
+            self.direct_choices = MUSIC_APPS.iter().filter(|a| ids.contains(&a.id)).map(|a| (a.id, a.name)).collect();
         }
 
         let default_out = audio::default_output_name().filter(|n| !is_cable(n));
@@ -198,7 +213,7 @@ impl Core {
         self.engine = None;
         let input = match self.sel_in {
             #[cfg(windows)]
-            _ if self.direct => Some(audio::Input::Spotify),
+            _ if self.direct => Some(audio::Input::App(crate::direct::app_by_id(&self.direct_app))),
             Some(i) => Some(audio::Input::Device(&self.inputs[i].device)),
             None => None,
         };
@@ -228,9 +243,9 @@ impl Core {
     /// Arrête le moteur si un périphérique a disparu, et prévoit une reconnexion.
     pub fn check_engine(&mut self) {
         if self.engine.as_ref().is_some_and(|e| e.failed.load(Ordering::Relaxed)) {
-            // En capture directe, la raison est presque toujours Spotify fermé.
+            // En capture directe, la raison est presque toujours l'app fermée.
             self.status = if self.direct {
-                "Spotify was closed. Waiting for it to come back…".into()
+                format!("{} was closed. Waiting for it to come back…", self.direct_app_name())
             } else {
                 "Device lost, reconnecting…".into()
             };
@@ -258,7 +273,7 @@ impl Core {
         if !self.direct && now.duration_since(self.restore_check) >= Duration::from_secs(5) {
             self.restore_check = now;
             if crate::direct::restore_pending() {
-                crate::direct::restore_spotify_volume_now();
+                crate::direct::restore_volumes_now();
             }
         }
         if self.night_check.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(15)) {
@@ -295,12 +310,33 @@ impl Core {
         self.night_active = Some(in_window);
     }
 
-    /// Passe de la capture directe de Spotify au câble virtuel, ou l'inverse.
-    pub fn set_direct(&mut self, on: bool) {
-        crate::crashlog::log(&format!("direct capture {}", if on { "selected" } else { "off" }));
-        self.direct = on && cfg!(windows);
+    /// Capture directe de l'app `id`, ou câble virtuel (None).
+    pub fn set_direct(&mut self, app: Option<&str>) {
+        crate::crashlog::log(&format!("direct capture: {}", app.unwrap_or("off")));
+        self.direct = app.is_some() && cfg!(windows);
+        if let Some(id) = app {
+            self.direct_app = id.to_string();
+        }
+        crate::media::set_preferred_app(&self.direct_media_key());
         self.engine = None;
         self.start();
+        self.mark_dirty();
+    }
+
+    /// Nom de l'app capturée.
+    pub fn direct_app_name(&self) -> String {
+        #[cfg(windows)]
+        return crate::direct::app_by_id(&self.direct_app).name.to_string();
+        #[cfg(not(windows))]
+        return self.direct_app.clone();
+    }
+
+    /// Morceau d'identifiant du lecteur Windows de l'app capturée.
+    fn direct_media_key(&self) -> String {
+        #[cfg(windows)]
+        return crate::direct::app_by_id(&self.direct_app).media_key.to_string();
+        #[cfg(not(windows))]
+        return self.direct_app.clone();
     }
 
     /// État de la capture directe, à afficher.
@@ -499,6 +535,7 @@ impl Core {
             profiles: self.profiles.clone(),
             night_restore: self.night_restore,
             direct_capture: self.direct,
+            direct_app: self.direct_app.clone(),
         }
     }
 

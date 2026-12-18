@@ -57,9 +57,9 @@ pub fn default_output_name() -> Option<String> {
 pub enum Input<'a> {
     /// Un périphérique d'entrée (le câble virtuel).
     Device(&'a Device),
-    /// Capture directe de Spotify, sans câble (Windows, expérimental).
+    /// Capture directe d'une app de musique, sans câble (Windows).
     #[cfg(windows)]
-    Spotify,
+    App(&'static crate::direct::MusicApp),
 }
 
 /// Moteur audio en marche. Le son s'arrête quand on le drop.
@@ -111,7 +111,7 @@ pub fn start(
             "Input",
         )?),
         #[cfg(windows)]
-        Input::Spotify => None,
+        Input::App(_) => None,
     };
     let out_config = f32_config(
         output.default_output_config(),
@@ -210,7 +210,7 @@ pub fn start(
             input_stream = Some(stream);
         }
         #[cfg(windows)]
-        (Input::Spotify, _) => direct = Some(crate::direct::start(Box::new(move |data: &[f32]| on_input(data)), in_failed)),
+        (Input::App(app), _) => direct = Some(crate::direct::start(app, Box::new(move |data: &[f32]| on_input(data)), in_failed)),
         #[allow(unreachable_patterns)]
         _ => return Err("Input not available.".into()),
     }

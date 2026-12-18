@@ -39,9 +39,9 @@ fn native_options() -> eframe::NativeOptions {
 
 fn main() {
     crashlog::install();
-    // Processus de secours : remet le volume de Spotify à son retour (voir direct.rs).
+    // Processus de secours : remet le volume de l'app capturée à son retour (voir direct.rs).
     #[cfg(windows)]
-    if std::env::args().any(|a| a == "--restore-spotify") {
+    if std::env::args().any(|a| a == "--restore-volumes" || a == "--restore-spotify") {
         direct::restorer_main();
         return;
     }

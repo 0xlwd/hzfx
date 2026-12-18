@@ -243,6 +243,22 @@ impl Tracker {
     }
 }
 
+/// Morceau d'identifiant du lecteur à préférer (l'app capturée par Radio FX).
+static PREFERRED_APP: Mutex<String> = Mutex::new(String::new());
+
+/// Préfère le lecteur dont l'identifiant contient `key` (ex. « spotify »).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn set_preferred_app(key: &str) {
+    if let Ok(mut k) = PREFERRED_APP.lock() {
+        *k = key.to_lowercase();
+    }
+}
+
+#[cfg(windows)]
+fn preferred_app() -> String {
+    PREFERRED_APP.lock().map(|k| if k.is_empty() { "spotify".to_string() } else { k.clone() }).unwrap_or_default()
+}
+
 #[cfg(windows)]
 mod backend {
     use super::{decode_artwork, MediaCommand, RawTrack, Tracker};
@@ -282,8 +298,8 @@ mod backend {
     }
 
     /// Le lecteur à suivre, dans l'ordre :
-    /// 1. Spotify, s'il se nomme ainsi (l'app de bureau n'a pas toujours un
-    ///    identifiant lisible) ;
+    /// 1. l'app capturée (Spotify par défaut), si elle se nomme ainsi (l'app de
+    ///    bureau Spotify n'a pas toujours un identifiant lisible) ;
     /// 2. un lecteur qui vient de se lancer (on lance Spotify pendant qu'une
     ///    vidéo joue : c'est Spotify qu'on veut voir) ;
     /// 3. celui qu'on suivait, s'il joue encore ;
@@ -307,7 +323,8 @@ mod backend {
         };
         *was_playing = states.iter().cloned().collect();
 
-        if let Some(i) = states.iter().position(|(i, _)| i.to_lowercase().contains("spotify")) {
+        let preferred = super::preferred_app();
+        if let Some(i) = states.iter().position(|(i, _)| i.to_lowercase().contains(&preferred)) {
             return Some(sessions[i].clone());
         }
         if let Some(i) = just_started {

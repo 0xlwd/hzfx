@@ -1,5 +1,6 @@
-//! Capture directe du son de Spotify, sans câble virtuel (expérimental, Windows 10
-//! version 2004 et plus récent).
+//! Capture directe du son d'une app de musique (Spotify par défaut), sans câble
+//! virtuel (Windows 10 version 2004 et plus récent). « Spotify » dans les
+//! commentaires vaut pour l'app choisie.
 //!
 //! Windows sait capturer le son d'une seule application (« process loopback »).
 //! Mais Spotify continue de jouer dans le casque, et on entendrait l'original par-
@@ -43,6 +44,52 @@ fn quiet_level(float: bool) -> f32 {
     if float { 0.001 } else { 0.03 }
 }
 
+/// Une app de musique que Radio FX sait capturer.
+pub struct MusicApp {
+    /// Identifiant gardé dans les réglages.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Noms d'exécutables (en minuscules).
+    exes: &'static [&'static str],
+    /// Morceau d'identifiant de son lecteur Windows (titre en cours), s'il en a un
+    /// lisible.
+    pub media_key: &'static str,
+}
+
+/// Apps de musique connues. La première (Spotify) est celle par défaut.
+pub const MUSIC_APPS: &[MusicApp] = &[
+    MusicApp { id: "spotify", name: "Spotify", exes: &["spotify.exe"], media_key: "spotify" },
+    MusicApp { id: "deezer", name: "Deezer", exes: &["deezer.exe"], media_key: "deezer" },
+    MusicApp { id: "apple-music", name: "Apple Music", exes: &["applemusic.exe"], media_key: "applemusic" },
+    MusicApp { id: "itunes", name: "iTunes", exes: &["itunes.exe"], media_key: "itunes" },
+    MusicApp { id: "tidal", name: "TIDAL", exes: &["tidal.exe"], media_key: "tidal" },
+    MusicApp { id: "amazon-music", name: "Amazon Music", exes: &["amazon music.exe", "amazonmusic.exe"], media_key: "amazon" },
+    MusicApp { id: "qobuz", name: "Qobuz", exes: &["qobuz.exe"], media_key: "qobuz" },
+    MusicApp {
+        id: "youtube-music",
+        name: "YouTube Music",
+        exes: &["youtube music.exe", "youtube-music.exe", "youtube-music-desktop-app.exe", "ytmdesktop.exe"],
+        media_key: "youtube",
+    },
+    MusicApp { id: "media-player", name: "Media Player", exes: &["microsoft.media.player.exe", "wmplayer.exe"], media_key: "zunemusic" },
+    MusicApp { id: "foobar2000", name: "foobar2000", exes: &["foobar2000.exe"], media_key: "foobar" },
+    MusicApp { id: "musicbee", name: "MusicBee", exes: &["musicbee.exe"], media_key: "musicbee" },
+    MusicApp { id: "aimp", name: "AIMP", exes: &["aimp.exe"], media_key: "aimp" },
+    MusicApp { id: "winamp", name: "Winamp", exes: &["winamp.exe"], media_key: "winamp" },
+    MusicApp { id: "vlc", name: "VLC", exes: &["vlc.exe"], media_key: "vlc" },
+];
+
+/// L'app d'identifiant `id`, Spotify sinon.
+pub fn app_by_id(id: &str) -> &'static MusicApp {
+    MUSIC_APPS.iter().find(|a| a.id == id).unwrap_or(&MUSIC_APPS[0])
+}
+
+/// Les apps de musique connues qui sont lancées en ce moment.
+pub fn running_apps() -> Vec<&'static MusicApp> {
+    let snapshot = process_snapshot();
+    MUSIC_APPS.iter().filter(|a| !app_processes(a, &snapshot).pids.is_empty()).collect()
+}
+
 /// État affiché dans les réglages (et utile pour les retours de test).
 #[derive(Clone, Debug, Default)]
 pub struct DirectStatus {
@@ -69,23 +116,23 @@ impl Drop for DirectCapture {
 }
 
 /// Démarre la capture. `on_audio` reçoit des blocs stéréo entrelacés à `RATE`.
-/// `failed` passe à true si Spotify se ferme ou si la capture casse (le moteur se
+/// `failed` passe à true si l'app se ferme ou si la capture casse (le moteur se
 /// relance alors tout seul).
-pub fn start(mut on_audio: Box<dyn FnMut(&[f32]) + Send>, failed: Arc<AtomicBool>) -> DirectCapture {
+pub fn start(app: &'static MusicApp, mut on_audio: Box<dyn FnMut(&[f32]) + Send>, failed: Arc<AtomicBool>) -> DirectCapture {
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(Mutex::new(DirectStatus { text: "Starting…".into(), raw_peak_db: -120.0, capturing: false }));
     let (thread_stop, thread_status) = (stop.clone(), status.clone());
     let thread = std::thread::Builder::new()
-        .name("spotify-capture".into())
+        .name("music-capture".into())
         .spawn(move || {
             set_marker(true);
-            log("capture thread started");
+            log(&format!("capture thread started ({})", app.name));
             // SAFETY : COM initialisé pour ce thread, libéré à la fin.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             // Une panique ici arrête la capture, pas l'app (voir Cargo.toml).
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut *on_audio, &thread_stop, &thread_status)))
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(app, &mut *on_audio, &thread_stop, &thread_status)))
                 .unwrap_or_else(|_| Err("Direct capture crashed (details in radio-fx.log).".into()));
-            restore_spotify_volume();
+            restore_volumes();
             match result {
                 Ok(()) => log("capture stopped"),
                 Err(e) => {
@@ -141,7 +188,7 @@ fn set_status(status: &Mutex<DirectStatus>, f: impl FnOnce(&mut DirectStatus)) {
     }
 }
 
-fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<DirectStatus>) -> Result<(), String> {
+fn run(app: &'static MusicApp, on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<DirectStatus>) -> Result<(), String> {
     // 1. Attendre Spotify.
     let mut silence = SilenceClock::new();
     let mut last_look: Option<Instant> = None;
@@ -151,12 +198,12 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
         }
         if last_look.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             last_look = Some(Instant::now());
-            let procs = spotify_processes();
+            let procs = app_processes(app, &process_snapshot());
             if let Some(root) = procs.root {
-                log(&format!("Spotify found: root pid {root}, all {:?}", procs.pids));
+                log(&format!("{} found: root pid {root}, all {:?}", app.name, procs.pids));
                 break root;
             }
-            set_status(status, |s| s.text = "Waiting for Spotify…".into());
+            set_status(status, |s| s.text = format!("Waiting for {}…", app.name));
         }
         // Du silence en attendant, pour que la sortie ne se vide pas.
         silence.feed(on_audio);
@@ -167,7 +214,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     // laisser Spotify baissé : on remet d'abord ses volumes d'origine, sinon il
     // serait baissé deux fois.
     if restore_pending() {
-        restore_spotify_volume();
+        restore_volumes();
     }
 
     // 2. Ouvrir la capture de son arbre de processus.
@@ -189,8 +236,8 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     let quiet = quiet_level(format_float);
     let shared = Shared::new();
     let result = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| watch_spotify(root, quiet, &shared, stop, status));
-        let r = capture_loop(&client, &capture, event, format_float, quiet, &shared, stop, on_audio);
+        let watcher = scope.spawn(|| watch_app(app, root, quiet, &shared, stop, status));
+        let r = capture_loop(app, &client, &capture, event, format_float, quiet, &shared, stop, on_audio);
         shared.done.store(true, Ordering::Relaxed);
         let _ = watcher.join();
         r
@@ -269,6 +316,7 @@ impl Shared {
 /// Vide la carte son en continu et applique la compensation.
 #[allow(clippy::too_many_arguments)]
 fn capture_loop(
+    app: &MusicApp,
     client: &IAudioClient,
     capture: &IAudioCaptureClient,
     event: HANDLE,
@@ -287,7 +335,7 @@ fn capture_loop(
     while !stop.load(Ordering::Relaxed) {
         if shared.gone.load(Ordering::Relaxed) {
             unsafe { client.Stop() }.ok();
-            return Err("Spotify was closed. Waiting for it to come back…".into());
+            return Err(format!("{} was closed. Waiting for it to come back…", app.name));
         }
         // SAFETY : attente bornée sur notre propre événement.
         if unsafe { WaitForSingleObject(event, 20) } != WAIT_OBJECT_0 {
@@ -358,7 +406,7 @@ fn capture_loop(
 }
 
 /// Surveille Spotify : toujours lancé, toujours baissé, et l'état affiché.
-fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, status: &Mutex<DirectStatus>) {
+fn watch_app(app: &'static MusicApp, root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, status: &Mutex<DirectStatus>) {
     // SAFETY : COM initialisé pour ce thread, libéré à la fin.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut lowered = Lowered::NoSession;
@@ -369,7 +417,7 @@ fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, stat
         // qui viennent d'expirer. Une fois Spotify fermé, Windows garderait son
         // volume baissé pour la prochaine fois.
         if sessions.iter().any(Session::expired) {
-            restore_sessions(&sessions);
+            restore_app_on(app, &sessions);
             sessions.clear();
         }
         // Repli « volume principal » : le curseur de Spotify peut le remonter,
@@ -378,15 +426,15 @@ fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, stat
         let due = last_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(interval));
         if shared.recheck.swap(false, Ordering::Relaxed) || due {
             last_check = Some(Instant::now());
-            let procs = spotify_processes();
+            let procs = app_processes(app, &process_snapshot());
             if !procs.pids.contains(&root) {
                 shared.gone.store(true, Ordering::Relaxed);
                 break;
             }
-            let (now, current) = lower_spotify_volume(&procs.pids, quiet);
+            let (now, current) = lower_app_volume(app, &procs.pids, quiet);
             sessions = current;
             if now != lowered {
-                log(&format!("Spotify volume: {now:?}"));
+                log(&format!("{} volume: {now:?}", app.name));
             }
             lowered = now;
             if lowered == Lowered::NoSession {
@@ -402,14 +450,14 @@ fn watch_spotify(root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, stat
                     s.capturing = true;
                     s.raw_peak_db = peak_db;
                     s.text = match lowered {
-                        Lowered::NoSession => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
+                        Lowered::NoSession => format!("Capturing {}. Its volume isn't lowered yet (play a song).", app.name),
                         Lowered::Channels => format!(
-                            "Capturing Spotify, lowered by {:.0} dB through its channel levels. Spotify's own volume works normally.",
-                            -quiet_db
+                            "Capturing {0}, lowered by {1:.0} dB through its channel levels. {0}'s own volume works normally.",
+                            app.name, -quiet_db
                         ),
                         Lowered::Master => format!(
-                            "Capturing Spotify, lowered by {:.0} dB through its main volume: use the Windows volume, not Spotify's.",
-                            -quiet_db
+                            "Capturing {0}, lowered by {1:.0} dB through its main volume: use the Windows volume, not {0}'s.",
+                            app.name, -quiet_db
                         ),
                     };
                 });
@@ -519,13 +567,8 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
     Err("Direct capture: Windows refused the audio format.".into())
 }
 
-struct SpotifyProcesses {
-    pids: Vec<u32>,
-    /// Le processus principal (son parent n'est pas Spotify).
-    root: Option<u32>,
-}
-
-fn spotify_processes() -> SpotifyProcesses {
+/// Processus lancés : (nom d'exécutable en minuscules, pid, pid du parent).
+fn process_snapshot() -> Vec<(String, u32, u32)> {
     let mut all = Vec::new();
     // SAFETY : instantané des processus, parcouru puis fermé.
     unsafe {
@@ -535,17 +578,26 @@ fn spotify_processes() -> SpotifyProcesses {
             let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
             while ok {
                 let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case("spotify.exe") {
-                    all.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                }
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+                all.push((name, entry.th32ProcessID, entry.th32ParentProcessID));
                 ok = Process32NextW(snapshot, &mut entry).is_ok();
             }
         }
     }
-    let pids: Vec<u32> = all.iter().map(|p| p.0).collect();
-    let root = all.iter().find(|(_, parent)| !pids.contains(parent)).map(|p| p.0);
-    SpotifyProcesses { pids, root }
+    all
+}
+
+struct AppProcesses {
+    pids: Vec<u32>,
+    /// Le processus principal (son parent n'est pas un processus de l'app).
+    root: Option<u32>,
+}
+
+fn app_processes(app: &MusicApp, snapshot: &[(String, u32, u32)]) -> AppProcesses {
+    let mine: Vec<(u32, u32)> = snapshot.iter().filter(|(n, _, _)| app.exes.contains(&n.as_str())).map(|(_, p, pp)| (*p, *pp)).collect();
+    let pids: Vec<u32> = mine.iter().map(|p| p.0).collect();
+    let root = mine.iter().find(|(_, parent)| !pids.contains(parent)).map(|p| p.0);
+    AppProcesses { pids, root }
 }
 
 /// Les sessions audio de Spotify sur la sortie par défaut, avec leurs deux
@@ -565,7 +617,7 @@ impl Session {
     }
 }
 
-fn spotify_sessions(pids: &[u32]) -> Vec<Session> {
+fn app_sessions(pids: &[u32]) -> Vec<Session> {
     let mut out = Vec::new();
     // SAFETY : appels COM classiques sur des objets fournis par Windows.
     unsafe {
@@ -600,8 +652,8 @@ enum Lowered {
 
 /// Baisse Spotify au niveau `quiet` (en notant ses volumes d'avant), de
 /// préférence par les volumes par canal.
-fn lower_spotify_volume(pids: &[u32], quiet: f32) -> (Lowered, Vec<Session>) {
-    let sessions = spotify_sessions(pids);
+fn lower_app_volume(app: &MusicApp, pids: &[u32], quiet: f32) -> (Lowered, Vec<Session>) {
+    let sessions = app_sessions(pids);
     if sessions.is_empty() {
         return (Lowered::NoSession, sessions);
     }
@@ -615,7 +667,7 @@ fn lower_spotify_volume(pids: &[u32], quiet: f32) -> (Lowered, Vec<Session>) {
             {
                 let current: Vec<f32> = (0..count).map(|i| ch.GetChannelVolume(i).unwrap_or(1.0)).collect();
                 if current.iter().any(|v| (v - quiet).abs() > 1e-5) {
-                    save_restore_once(&format!("channels {}", join(&current)));
+                    save_restore_once(app.id, &format!("channels {}", join(&current)));
                     for i in 0..count {
                         let _ = ch.SetChannelVolume(i, quiet, std::ptr::null());
                     }
@@ -627,7 +679,7 @@ fn lower_spotify_volume(pids: &[u32], quiet: f32) -> (Lowered, Vec<Session>) {
             let current = session.master.GetMasterVolume().unwrap_or(1.0);
             let muted = session.master.GetMute().map(|m| m.as_bool()).unwrap_or(false);
             if (current - quiet).abs() > 1e-5 {
-                save_restore_once(&format!("master {current} {muted}"));
+                save_restore_once(app.id, &format!("master {current} {muted}"));
                 let _ = session.master.SetMasterVolume(quiet, std::ptr::null());
             }
             if muted {
@@ -642,39 +694,85 @@ fn join(values: &[f32]) -> String {
     values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")
 }
 
+/// Volumes d'origine à remettre : une ligne par app, « id genre valeurs… ».
 fn restore_path() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("app_volumes.txt"))
+}
+
+/// Ancien fichier (Spotify seulement, sans identifiant).
+fn legacy_restore_path() -> Option<PathBuf> {
     crate::config::dir().map(|d| d.join("spotify_volume.txt"))
 }
 
-/// Note les volumes d'origine, une seule fois : jamais nos propres −60 dB.
-fn save_restore_once(line: &str) {
-    if let Some(p) = restore_path()
-        && !p.exists()
+fn read_restore() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = restore_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' ').map(|(id, rest)| (id.to_string(), rest.to_string())))
+        .collect();
+    if let Some(text) = legacy_restore_path().and_then(|p| std::fs::read_to_string(p).ok())
+        && !entries.iter().any(|(id, _)| id == "spotify")
     {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-        let _ = std::fs::write(p, line);
+        entries.push(("spotify".into(), text.trim().to_string()));
+    }
+    entries
+}
+
+fn write_restore(entries: &[(String, String)]) {
+    if let Some(p) = legacy_restore_path() {
+        let _ = std::fs::remove_file(p);
+    }
+    let Some(p) = restore_path() else { return };
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(p);
+        return;
+    }
+    let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+    let text: String = entries.iter().map(|(id, rest)| format!("{id} {rest}\n")).collect();
+    let _ = std::fs::write(p, text);
+}
+
+/// Note les volumes d'origine d'une app, une seule fois : jamais nos −60 dB.
+fn save_restore_once(app_id: &str, line: &str) {
+    let mut entries = read_restore();
+    if !entries.iter().any(|(id, _)| id == app_id) {
+        entries.push((app_id.to_string(), line.to_string()));
+        write_restore(&entries);
     }
 }
 
-/// Remet les volumes de Spotify tels qu'ils étaient avant la capture directe, si
-/// on les avait baissés (fichier de sauvegarde présent). À appeler aussi au
-/// lancement : rattrape un arrêt brutal.
-pub fn restore_spotify_volume() {
-    let sessions = spotify_sessions(&spotify_processes().pids);
-    // Spotify fermé (ou pas encore de son) : on garde le fichier pour réessayer.
-    if restore_sessions(&sessions)
-        && let Some(path) = restore_path()
-    {
-        let _ = std::fs::remove_file(&path);
+/// Remet les volumes de chaque app tels qu'ils étaient avant la capture directe.
+/// Une app fermée (ou qui n'a pas encore joué) garde sa ligne pour plus tard.
+/// À appeler aussi au lancement : rattrape un arrêt brutal.
+pub fn restore_volumes() {
+    let entries = read_restore();
+    if entries.is_empty() {
+        return;
+    }
+    let snapshot = process_snapshot();
+    let remaining: Vec<(String, String)> = entries
+        .into_iter()
+        .filter(|(id, rest)| {
+            let app = app_by_id(id);
+            let sessions = app_sessions(&app_processes(app, &snapshot).pids);
+            !apply_levels(app, rest, &sessions)
+        })
+        .collect();
+    write_restore(&remaining);
+}
+
+/// Remet les volumes notés d'une app sur ces sessions (elles viennent d'expirer :
+/// l'app se ferme). La ligne reste notée, au cas où.
+fn restore_app_on(app: &MusicApp, sessions: &[Session]) {
+    if let Some((_, rest)) = read_restore().into_iter().find(|(id, _)| id == app.id) {
+        apply_levels(app, &rest, sessions);
     }
 }
 
-/// Remet les volumes notés sur ces sessions. Renvoie false s'il n'y avait rien à
-/// remettre ou aucune session.
-fn restore_sessions(sessions: &[Session]) -> bool {
-    let Some(path) = restore_path() else { return false };
-    let Ok(text) = std::fs::read_to_string(&path) else { return false };
-    let mut parts = text.split_whitespace();
+/// Applique une ligne « genre valeurs… » à ces sessions. False s'il n'y en a pas.
+fn apply_levels(app: &MusicApp, line: &str, sessions: &[Session]) -> bool {
+    let mut parts = line.split_whitespace();
     let kind = parts.next().unwrap_or("");
     let values: Vec<&str> = parts.collect();
     for session in sessions {
@@ -694,7 +792,7 @@ fn restore_sessions(sessions: &[Session]) -> bool {
                     let _ = session.master.SetMasterVolume(level, std::ptr::null());
                     let _ = session.master.SetMute(values.get(1) == Some(&"true"), std::ptr::null());
                 }
-                // Ancien format (« volume muet ») : volume principal.
+                // Très ancien format (« volume muet ») : volume principal.
                 _ => {
                     let level = kind.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0);
                     let _ = session.master.SetMasterVolume(level, std::ptr::null());
@@ -706,20 +804,20 @@ fn restore_sessions(sessions: &[Session]) -> bool {
     if sessions.is_empty() {
         return false;
     }
-    log(&format!("Spotify volume restored ({kind}, {} session(s))", sessions.len()));
+    log(&format!("{} volume restored ({kind}, {} session(s))", app.name, sessions.len()));
     true
 }
 
-/// Processus de secours, lancé quand Radio FX quitte alors que Spotify est fermé
-/// et encore baissé (Windows garde le volume de chaque app) : attend le retour de
-/// Spotify, remet ses volumes, puis s'arrête. Sans fenêtre.
+/// Processus de secours, lancé quand Radio FX quitte alors qu'une app capturée est
+/// fermée et encore baissée (Windows garde le volume de chaque app) : attend son
+/// retour, remet ses volumes, puis s'arrête. Sans fenêtre.
 pub fn restorer_main() {
-    log("restorer: waiting for Spotify to restore its volume");
+    log("restorer: waiting for the music app to restore its volume");
     // SAFETY : COM initialisé pour ce thread, libéré à la fin.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let deadline = Instant::now() + Duration::from_secs(12 * 3600);
     while restore_pending() && Instant::now() < deadline {
-        restore_spotify_volume();
+        restore_volumes();
         std::thread::sleep(Duration::from_secs(2));
     }
     log("restorer: done");
@@ -733,24 +831,24 @@ pub fn spawn_restorer() {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if let Ok(exe) = std::env::current_exe() {
         let spawned = std::process::Command::new(exe)
-            .arg("--restore-spotify")
+            .arg("--restore-volumes")
             .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
             .spawn();
         log(&format!("restorer spawned: {}", spawned.is_ok()));
     }
 }
 
-/// Un volume de Spotify reste-t-il à remettre ?
+/// Un volume d'app reste-t-il à remettre ?
 pub fn restore_pending() -> bool {
-    restore_path().is_some_and(|p| p.exists())
+    !read_restore().is_empty()
 }
 
 /// Même chose depuis un thread qui n'a pas forcément initialisé COM.
-pub fn restore_spotify_volume_now() {
+pub fn restore_volumes_now() {
     // SAFETY : COM initialisé puis libéré autour de l'appel.
     unsafe {
         let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        restore_spotify_volume();
+        restore_volumes();
         if ok {
             CoUninitialize();
         }
