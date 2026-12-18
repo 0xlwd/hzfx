@@ -21,7 +21,7 @@ The cable and the output can run at different sample rates (44.1 / 48 kHz…): R
 
 The `direct-capture` branch captures Spotify's sound directly, with no virtual cable (Windows 10 version 2004 or newer). Download `radio-fx.exe` from the **experimental** release, then in **Settings > Input** pick **Spotify (direct, experimental)**.
 
-Windows can only capture an app's sound *after* its volume in the mixer, and Spotify keeps playing in your headphones. So Radio FX lowers Spotify to −60 dB in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider stays at the bottom: use the Windows volume. Its previous volume comes back when you switch back to the cable, quit, or relaunch after a crash.
+Windows can only capture an app's sound *after* its volume in the mixer, and Spotify keeps playing in your headphones. So Radio FX lowers Spotify by 60 dB through its per-channel levels in the mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which Radio FX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. The previous levels come back when you switch back to the cable, quit, or relaunch after a crash.
 
 ## Install on Mac
 

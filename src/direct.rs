@@ -23,7 +23,7 @@ use windows::Win32::Media::Audio::{
     eConsole, eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient,
     IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
-    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    IChannelAudioVolume, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
     AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
@@ -171,39 +171,56 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
 
     // 3. Boucle de capture. Toutes les secondes : Spotify toujours là, volume
     // toujours baissé (une nouvelle session peut apparaître), état affiché.
-    // Compensation : seulement une fois Spotify baissé, et 150 ms après (le temps
-    // que le son déjà en route passe) : au pire un court creux, jamais un son
-    // remonté de 60 dB par erreur.
+    // Compensation : seulement une fois Spotify baissé (et vérifié), et 150 ms
+    // après (le temps que le son déjà en route passe). Si la capture arrive plus
+    // forte que possible une fois baissée, la compensation tombe aussitôt à 1 :
+    // au pire un court creux, jamais un son remonté de 60 dB par erreur.
     let quiet = quiet_level(format_float);
-    let mut gain = 1.0f32;
-    let mut lowered_at: Option<Instant> = None;
+    let ceiling = quiet * 2.0;
+    let mut lowered = Lowered::NoSession;
+    let mut lowered_since: Option<Instant> = None;
+    let mut recheck = true;
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
     let mut peak = 0f32;
     let mut last_check: Option<Instant> = None;
     let mut first_packet_logged = false;
     while !stop.load(Ordering::Relaxed) {
-        if lowered_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(150)) {
-            gain = 1.0 / quiet;
-        }
-        if last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+        // Repli « volume principal » : le curseur de Spotify peut le remonter,
+        // on vérifie plus souvent.
+        let interval = if lowered == Lowered::Master { 250 } else { 1_000 };
+        if recheck || last_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(interval)) {
+            recheck = false;
             last_check = Some(Instant::now());
             let procs = spotify_processes();
             if !procs.pids.contains(&root) {
                 unsafe { client.Stop() }.ok();
                 return Err("Spotify was closed. Waiting for it to come back…".into());
             }
-            let lowered = lower_spotify_volume(&procs.pids, quiet);
-            if lowered > 0 && lowered_at.is_none() {
-                log(&format!("Spotify lowered ({lowered} session(s))"));
-                lowered_at = Some(Instant::now());
+            let now = lower_spotify_volume(&procs.pids, quiet);
+            if now != lowered {
+                log(&format!("Spotify volume: {now:?}"));
+            }
+            lowered = now;
+            if lowered == Lowered::NoSession {
+                lowered_since = None;
+            } else if lowered_since.is_none() {
+                lowered_since = Some(Instant::now());
             }
             let peak_db = 20.0 * peak.max(1e-9).log10();
+            let quiet_db = 20.0 * quiet.log10();
             set_status(status, |s| {
                 s.capturing = true;
                 s.raw_peak_db = peak_db;
                 s.text = match lowered {
-                    0 => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
-                    _ => format!("Capturing Spotify, lowered to {:.0} dB in the Windows mixer.", 20.0 * quiet.log10()),
+                    Lowered::NoSession => "Capturing Spotify. Its volume isn't lowered yet (play a song).".into(),
+                    Lowered::Channels => format!(
+                        "Capturing Spotify, lowered by {:.0} dB through its channel levels. Spotify's own volume works normally.",
+                        -quiet_db
+                    ),
+                    Lowered::Master => format!(
+                        "Capturing Spotify, lowered by {:.0} dB through its main volume: use the Windows volume, not Spotify's.",
+                        -quiet_db
+                    ),
                 };
             });
             peak = 0.0;
@@ -241,11 +258,28 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
                 first_packet_logged = true;
                 log(&format!("first packet: {frames} frames, flags 0x{flags:X}"));
             }
-            for s in &mut buf {
-                peak = peak.max(s.abs());
-                *s *= gain;
+
+            let block_peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
+            peak = peak.max(block_peak);
+            if block_peak > ceiling && lowered_since.is_some() {
+                // Plus fort que possible une fois baissé : Spotify n'est plus baissé
+                // (nouvelle session, curseur remonté…). Pas de compensation.
+                log(&format!("capture louder than expected ({:.0} dBFS): compensation off", 20.0 * block_peak.log10()));
+                lowered_since = None;
+                recheck = true;
+            }
+            let compensate = lowered_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(150));
+            if compensate {
+                let gain = 1.0 / quiet;
+                for s in &mut buf {
+                    *s *= gain;
+                }
             }
             on_audio(&buf);
+        }
+        // Le détecteur a coupé la compensation : on rebaisse tout de suite.
+        if recheck {
+            continue;
         }
     }
     unsafe { client.Stop() }.ok();
@@ -379,8 +413,15 @@ fn spotify_processes() -> SpotifyProcesses {
     SpotifyProcesses { pids, root }
 }
 
-/// Toutes les sessions audio de Spotify sur la sortie par défaut.
-fn spotify_volumes(pids: &[u32]) -> Vec<ISimpleAudioVolume> {
+/// Les sessions audio de Spotify sur la sortie par défaut, avec leurs deux
+/// réglages : le volume principal (celui que bouge le curseur de Spotify) et les
+/// volumes par canal (que Spotify ne touche pas).
+struct Session {
+    master: ISimpleAudioVolume,
+    channels: Option<IChannelAudioVolume>,
+}
+
+fn spotify_sessions(pids: &[u32]) -> Vec<Session> {
     let mut out = Vec::new();
     // SAFETY : appels COM classiques sur des objets fournis par Windows.
     unsafe {
@@ -392,71 +433,124 @@ fn spotify_volumes(pids: &[u32]) -> Vec<ISimpleAudioVolume> {
             let Ok(control) = sessions.GetSession(i) else { continue };
             let Ok(control2) = control.cast::<IAudioSessionControl2>() else { continue };
             if control2.GetProcessId().is_ok_and(|pid| pids.contains(&pid))
-                && let Ok(volume) = control.cast::<ISimpleAudioVolume>()
+                && let Ok(master) = control.cast::<ISimpleAudioVolume>()
             {
-                out.push(volume);
+                out.push(Session { master, channels: control.cast::<IChannelAudioVolume>().ok() });
             }
         }
     }
     out
 }
 
-/// Baisse Spotify au niveau `quiet` (en notant son volume d'avant) ; renvoie le
-/// nombre de sessions concernées.
-fn lower_spotify_volume(pids: &[u32], quiet: f32) -> usize {
-    let volumes = spotify_volumes(pids);
-    for v in &volumes {
-        // SAFETY : interface valide obtenue juste avant.
+/// Résultat d'une vérification du volume de Spotify.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Lowered {
+    /// Aucune session Spotify (rien joué encore).
+    NoSession,
+    /// Baissé par les volumes par canal : le curseur de Spotify reste libre.
+    Channels,
+    /// Repli : baissé par le volume principal (curseur de Spotify bloqué).
+    Master,
+}
+
+/// Baisse Spotify au niveau `quiet` (en notant ses volumes d'avant), de
+/// préférence par les volumes par canal.
+fn lower_spotify_volume(pids: &[u32], quiet: f32) -> Lowered {
+    let sessions = spotify_sessions(pids);
+    if sessions.is_empty() {
+        return Lowered::NoSession;
+    }
+    let mut result = Lowered::Channels;
+    for session in &sessions {
+        // SAFETY : interfaces valides obtenues juste avant.
         unsafe {
-            let current = v.GetMasterVolume().unwrap_or(1.0);
-            let muted = v.GetMute().map(|m| m.as_bool()).unwrap_or(false);
-            // On note le volume d'origine une seule fois (pas notre −60 dB).
-            if restore_path().is_some_and(|p| !p.exists()) && (current - quiet).abs() > 1e-4 {
-                save_restore(current, muted);
+            if let Some(ch) = &session.channels
+                && let Ok(count) = ch.GetChannelCount()
+                && count > 0
+            {
+                let current: Vec<f32> = (0..count).map(|i| ch.GetChannelVolume(i).unwrap_or(1.0)).collect();
+                if current.iter().any(|v| (v - quiet).abs() > 1e-5) {
+                    save_restore_once(&format!("channels {}", join(&current)));
+                    for i in 0..count {
+                        let _ = ch.SetChannelVolume(i, quiet, std::ptr::null());
+                    }
+                }
+                continue;
             }
+            // Pas de volumes par canal : volume principal, comme avant.
+            result = Lowered::Master;
+            let current = session.master.GetMasterVolume().unwrap_or(1.0);
+            let muted = session.master.GetMute().map(|m| m.as_bool()).unwrap_or(false);
             if (current - quiet).abs() > 1e-5 {
-                let _ = v.SetMasterVolume(quiet, std::ptr::null());
+                save_restore_once(&format!("master {current} {muted}"));
+                let _ = session.master.SetMasterVolume(quiet, std::ptr::null());
             }
             if muted {
-                let _ = v.SetMute(false, std::ptr::null());
+                let _ = session.master.SetMute(false, std::ptr::null());
             }
         }
     }
-    volumes.len()
+    result
+}
+
+fn join(values: &[f32]) -> String {
+    values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")
 }
 
 fn restore_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("RadioFX").join("spotify_volume.txt"))
+    crate::config::dir().map(|d| d.join("spotify_volume.txt"))
 }
 
-fn save_restore(volume: f32, muted: bool) {
-    if let Some(p) = restore_path() {
+/// Note les volumes d'origine, une seule fois : jamais nos propres −60 dB.
+fn save_restore_once(line: &str) {
+    if let Some(p) = restore_path()
+        && !p.exists()
+    {
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-        let _ = std::fs::write(p, format!("{volume} {muted}"));
+        let _ = std::fs::write(p, line);
     }
 }
 
-/// Remet le volume de Spotify tel qu'il était avant la capture directe, si on
-/// l'avait baissé (fichier de sauvegarde présent). À appeler aussi au lancement :
-/// rattrape un arrêt brutal.
+/// Remet les volumes de Spotify tels qu'ils étaient avant la capture directe, si
+/// on les avait baissés (fichier de sauvegarde présent). À appeler aussi au
+/// lancement : rattrape un arrêt brutal.
 pub fn restore_spotify_volume() {
     let Some(path) = restore_path() else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let mut parts = text.split_whitespace();
-    let volume = parts.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.0, 1.0);
-    let muted = parts.next() == Some("true");
-    let pids = spotify_processes().pids;
-    let volumes = spotify_volumes(&pids);
-    for v in &volumes {
-        // SAFETY : interface valide.
+    let kind = parts.next().unwrap_or("");
+    let values: Vec<&str> = parts.collect();
+    let sessions = spotify_sessions(&spotify_processes().pids);
+    for session in &sessions {
+        // SAFETY : interfaces valides.
         unsafe {
-            let _ = v.SetMasterVolume(volume, std::ptr::null());
-            let _ = v.SetMute(muted, std::ptr::null());
+            match kind {
+                "channels" => {
+                    if let Some(ch) = &session.channels {
+                        for (i, v) in values.iter().enumerate() {
+                            let level = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0);
+                            let _ = ch.SetChannelVolume(i as u32, level, std::ptr::null());
+                        }
+                    }
+                }
+                "master" => {
+                    let level = values.first().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.0, 1.0);
+                    let _ = session.master.SetMasterVolume(level, std::ptr::null());
+                    let _ = session.master.SetMute(values.get(1) == Some(&"true"), std::ptr::null());
+                }
+                // Ancien format (« volume muet ») : volume principal.
+                _ => {
+                    let level = kind.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0);
+                    let _ = session.master.SetMasterVolume(level, std::ptr::null());
+                    let _ = session.master.SetMute(values.first() == Some(&"true"), std::ptr::null());
+                }
+            }
         }
     }
     // Spotify fermé (ou pas encore de son) : on garde le fichier pour réessayer.
-    if !volumes.is_empty() {
+    if !sessions.is_empty() {
         let _ = std::fs::remove_file(&path);
+        log(&format!("Spotify volume restored ({kind})"));
     }
 }
 

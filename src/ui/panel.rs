@@ -566,8 +566,7 @@ impl RadioApp<'_> {
             note(
                 ui,
                 "Experimental. Set Spotify back to the default output in the Windows sound settings. \
-                 Radio FX lowers Spotify to −60 dB in the volume mixer and compensates: use the Windows \
-                 volume, not Spotify's slider.",
+                 Radio FX lowers Spotify by 60 dB in the volume mixer and compensates in the capture.",
             );
         }
         if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
