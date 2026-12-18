@@ -4,7 +4,7 @@
 //! l'étiquette tourne. Les reflets restent donc à la même place, comme sous une
 //! vraie lampe.
 //!
-//! Deux couches sans couleur, teintées à l'affichage par l'accent (qui s'anime) :
+//! Deux couches sans couleur, teintées à l'affichage :
 //! - `body` : la matière (sillons, plages entre les morceaux), en niveaux de gris ;
 //! - `shine` : les reflets, à ajouter par-dessus.
 
@@ -34,16 +34,14 @@ impl VinylTextures {
     }
 }
 
-/// Couleur de la matière pour un accent donné : plus sombre et plus saturée
-/// (une puissance assombrit davantage les composantes faibles).
-pub fn body_tint(accent: Color32) -> Color32 {
-    let f = |v: u8| ((v as f32 / 255.0).powf(1.8) * 0.62 * 255.0) as u8;
-    Color32::from_rgb(f(accent.r()), f(accent.g()), f(accent.b()))
+/// Couleur de la matière : un noir à peine bleuté.
+pub fn body_tint(_accent: Color32) -> Color32 {
+    Color32::from_rgb(0x25, 0x27, 0x2b)
 }
 
-/// Couleur des reflets : l'accent tiré vers le blanc.
+/// Couleur des reflets : un blanc argenté, avec une pointe d'accent.
 pub fn shine_tint(accent: Color32) -> Color32 {
-    let f = |v: u8| ((v as f32 / 255.0 * 0.7 + 0.33).min(1.0) * 255.0) as u8;
+    let f = |v: u8| ((0.62 + 0.08 * v as f32 / 255.0) * 255.0) as u8;
     Color32::from_rgb(f(accent.r()), f(accent.g()), f(accent.b()))
 }
 
@@ -79,7 +77,7 @@ fn images(size: usize) -> (ColorImage, ColorImage) {
             let h = hash((px * 0.9).floor());
             let wave = 0.5 + 0.5 * (px * 2.3).sin();
             let gaps: f32 = [0.66, 0.74, 0.81, 0.89].iter().map(|t| (-((rho - t) * half / 2.2).powi(2)).exp()).sum();
-            let detail = if grooved { (0.78 + 0.14 * h + 0.08 * wave) * (1.0 - 0.28 * gaps.min(1.0)) } else { 0.95 };
+            let detail = if grooved { (0.62 + 0.28 * h + 0.10 * wave) * (1.0 - 0.45 * gaps.min(1.0)) } else { 0.9 };
             let facing = (a - LIGHT).cos().abs();
             let shade = (0.62 + 0.38 * facing.powf(1.5)) * (0.85 + 0.15 * rho);
             let l = shade * detail * cover;
@@ -88,8 +86,8 @@ fn images(size: usize) -> (ColorImage, ColorImage) {
             // Reflets : deux traînées opposées face à la lampe, et deux plus
             // faibles en travers. Les sillons les font scintiller.
             let across = (a - LIGHT - std::f32::consts::FRAC_PI_2).cos().abs();
-            let mut spec = 0.95 * facing.powi(28) + 0.35 * facing.powi(5) + 0.12 * across.powi(10);
-            spec *= (0.55 + if grooved { 0.45 * (0.6 + 0.4 * h) } else { 0.0 }) * ((rho - LABEL) / 0.15).clamp(0.0, 1.0);
+            let mut spec = 0.95 * facing.powi(28) + 0.22 * facing.powi(5) + 0.12 * across.powi(10);
+            spec *= (0.45 + if grooved { 0.55 * (0.35 + 0.65 * h) * (1.0 - 0.6 * gaps.min(1.0)) } else { 0.0 }) * ((rho - LABEL) / 0.15).clamp(0.0, 1.0);
             // Arête du bord, éclairée du côté de la lampe.
             let rim = (-((rho - 0.985) * half / 3.0).powi(2)).exp() * 0.35 * (0.5 + 0.5 * (a - LIGHT).cos());
             // Prémultiplié : l'alpha recouvre la matière, le reste s'ajoute.
