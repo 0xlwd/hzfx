@@ -24,7 +24,7 @@ use windows::Win32::Media::Audio::{
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient,
     IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
     MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
     AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
     VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
@@ -162,6 +162,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(|e| e.to_string())?;
     let _event_guard = HandleGuard(event);
     unsafe { client.SetEventHandle(event) }.map_err(|e| format!("Capture event: {e}"))?;
+    log("event ok");
     unsafe { client.Start() }.map_err(|e| format!("Capture start: {e}"))?;
     log("capture started");
 
@@ -175,6 +176,7 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
     let mut peak = 0f32;
     let mut last_check: Option<Instant> = None;
+    let mut first_packet_logged = false;
     while !stop.load(Ordering::Relaxed) {
         if lowered_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(150)) {
             gain = 1.0 / QUIET_LEVEL;
@@ -231,6 +233,10 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
                 buf.extend(samples.iter().map(|&s| s as f32 / 32_768.0));
             }
             unsafe { capture.ReleaseBuffer(frames) }.map_err(|e| format!("Capture: {e}"))?;
+            if !first_packet_logged {
+                first_packet_logged = true;
+                log(&format!("first packet: {frames} frames, flags 0x{flags:X}"));
+            }
             for s in &mut buf {
                 peak = peak.max(s.abs());
                 *s *= gain;
@@ -302,16 +308,18 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
     log("activation completed");
     let mut result = windows::core::HRESULT::default();
     let mut iface: Option<windows::core::IUnknown> = None;
+    log("GetActivateResult…");
     unsafe { operation.GetActivateResult(&mut result, &mut iface) }.map_err(|e| format!("Direct capture: {e}"))?;
+    log(&format!("GetActivateResult ok, result 0x{:08X}, interface {}", result.0 as u32, iface.is_some()));
     result.ok().map_err(|e| format!("Direct capture: {e}"))?;
     let client: IAudioClient = iface.ok_or("Direct capture: no audio client.")?.cast().map_err(|e| e.to_string())?;
+    log("IAudioClient ok");
 
-    // Flottant 32 bits d'abord, entiers 16 bits si Windows refuse.
-    let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
-        | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    for float in [true, false] {
+    // Même configuration que l'exemple de Microsoft (ApplicationLoopback) :
+    // PCM 16 bits stéréo, conversion automatique par Windows. Le flottant n'est
+    // tenté qu'ensuite.
+    let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+    for float in [false, true] {
         let bits: u16 = if float { 32 } else { 16 };
         let format = WAVEFORMATEX {
             wFormatTag: if float { 3 } else { 1 },
@@ -322,9 +330,14 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
             wBitsPerSample: bits,
             cbSize: 0,
         };
+        log(&format!("Initialize ({bits}-bit)…"));
         // 20 ms de tampon (unités de 100 ns).
-        if unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None) }.is_ok() {
-            return Ok((client, float));
+        match unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &format, None) } {
+            Ok(()) => {
+                log("Initialize ok");
+                return Ok((client, float));
+            }
+            Err(e) => log(&format!("Initialize refused: {e}")),
         }
     }
     Err("Direct capture: Windows refused the audio format.".into())
