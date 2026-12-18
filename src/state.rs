@@ -118,6 +118,16 @@ impl Core {
             p.set_radio_checked(settings.radio_on);
         }
         platform::spawn_volume_watcher(core.params.clone());
+        // Fermeture brutale pendant la capture directe : on repasse au câble pour
+        // ne pas replanter à chaque lancement.
+        #[cfg(windows)]
+        let fell_back = crate::direct::crashed_last_time() && core.direct;
+        #[cfg(not(windows))]
+        let fell_back = false;
+        if fell_back {
+            core.direct = false;
+            crate::crashlog::log("direct capture crashed last time: back to the cable");
+        }
         // Un arrêt brutal pendant la capture directe a pu laisser Spotify très bas.
         #[cfg(windows)]
         if !core.direct {
@@ -128,6 +138,9 @@ impl Core {
         core.refresh_devices();
         if (core.sel_in.is_some() || core.direct) && core.sel_out.is_some() {
             core.start();
+        }
+        if fell_back {
+            core.status = "Direct capture closed the app last time, so Radio FX went back to the cable.".into();
         }
         core
     }
@@ -188,10 +201,14 @@ impl Core {
         };
         match audio::start(input, &self.outputs[o].device, self.params.clone(), self.meters.clone()) {
             Ok(engine) => {
+                crate::crashlog::log(&format!("engine started ({} -> {} Hz)", engine.in_rate, engine.out_rate));
                 self.status = String::new();
                 self.engine = Some(engine);
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                crate::crashlog::log(&format!("engine failed: {e}"));
+                self.status = e;
+            }
         }
         self.mark_dirty();
     }
@@ -268,6 +285,7 @@ impl Core {
 
     /// Passe de la capture directe de Spotify au câble virtuel, ou l'inverse.
     pub fn set_direct(&mut self, on: bool) {
+        crate::crashlog::log(&format!("direct capture {}", if on { "selected" } else { "off" }));
         self.direct = on && cfg!(windows);
         self.engine = None;
         self.start();

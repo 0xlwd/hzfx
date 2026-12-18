@@ -17,7 +17,9 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Version expérimentale : « unwind » pour qu'une panique de la capture directe
+# arrête la capture sans fermer l'app.
+panic = "unwind"
 
 [target."cfg(windows)".dependencies]
 global-hotkey = "0.11.0"
@@ -26,7 +28,7 @@ tray-icon = "0.28.0"
 window-vibrancy = "0.8.1"
 windows-core = "0.62"
 windows = { version = "0.62", features = ["Media_Control", "Foundation", "Storage_Streams", "Win32_System_WinRT", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_Security"] }
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_ProcessStatus", "Win32_Graphics_Dwm", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_ProcessStatus", "Win32_Graphics_Dwm", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Kernel"] }
 winreg = "0.56.0"
 
 [target."cfg(not(windows))".dependencies]

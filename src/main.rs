@@ -4,6 +4,7 @@
 mod apo;
 mod audio;
 mod config;
+mod crashlog;
 #[cfg(windows)]
 mod direct;
 mod dsp;
@@ -37,6 +38,7 @@ fn native_options() -> eframe::NativeOptions {
 }
 
 fn main() {
+    crashlog::install();
     // Une seule instance : relancer l'exe ramène simplement la fenêtre existante.
     // Après une mise à jour, l'ancienne version est en train de quitter : on attend.
     let updated = std::env::args().any(|a| a == "--updated");

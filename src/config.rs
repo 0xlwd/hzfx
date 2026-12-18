@@ -149,14 +149,19 @@ fn bands_from_string(s: &str) -> Vec<EqBand> {
 }
 
 fn path() -> Option<PathBuf> {
+    Some(dir()?.join("config.ini"))
+}
+
+/// Dossier des réglages (et des journaux).
+pub fn dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(base).join("RadioFX").join("config.ini"))
+        Some(PathBuf::from(base).join("RadioFX"))
     } else {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("radio-fx").join("config.ini"))
+        Some(base.join("radio-fx"))
     }
 }
 

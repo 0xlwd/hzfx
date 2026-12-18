@@ -75,21 +75,61 @@ pub fn start(mut on_audio: Box<dyn FnMut(&[f32]) + Send>, failed: Arc<AtomicBool
     let thread = std::thread::Builder::new()
         .name("spotify-capture".into())
         .spawn(move || {
+            set_marker(true);
+            log("capture thread started");
             // SAFETY : COM initialisé pour ce thread, libéré à la fin.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let result = run(&mut *on_audio, &thread_stop, &thread_status);
+            // Une panique ici arrête la capture, pas l'app (voir Cargo.toml).
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut *on_audio, &thread_stop, &thread_status)))
+                .unwrap_or_else(|_| Err("Direct capture crashed (details in radio-fx.log).".into()));
             restore_spotify_volume();
-            if let Err(e) = result {
-                set_status(&thread_status, |s| {
-                    s.text = e;
-                    s.capturing = false;
-                });
-                failed.store(true, Ordering::Relaxed);
+            match result {
+                Ok(()) => log("capture stopped"),
+                Err(e) => {
+                    log(&format!("capture failed: {e}"));
+                    set_status(&thread_status, |s| {
+                        s.text = e;
+                        s.capturing = false;
+                    });
+                    failed.store(true, Ordering::Relaxed);
+                }
             }
             unsafe { CoUninitialize() };
+            set_marker(false);
         })
         .ok();
     DirectCapture { stop, thread, status }
+}
+
+fn log(msg: &str) {
+    crate::crashlog::log(&format!("direct: {msg}"));
+}
+
+/// Fichier présent pendant la capture : s'il reste au lancement suivant, c'est que
+/// l'app s'est fermée brutalement en capture directe.
+fn marker_path() -> Option<PathBuf> {
+    crate::config::dir().map(|d| d.join("direct.running"))
+}
+
+fn set_marker(on: bool) {
+    if let Some(p) = marker_path() {
+        if on {
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+            let _ = std::fs::write(p, "");
+        } else {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// L'app s'est-elle fermée brutalement pendant une capture directe ? (efface la
+/// trace au passage).
+pub fn crashed_last_time() -> bool {
+    let crashed = marker_path().is_some_and(|p| p.exists());
+    if crashed {
+        set_marker(false);
+    }
+    crashed
 }
 
 fn set_status(status: &Mutex<DirectStatus>, f: impl FnOnce(&mut DirectStatus)) {
@@ -104,7 +144,9 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if let Some(root) = spotify_processes().root {
+        let procs = spotify_processes();
+        if let Some(root) = procs.root {
+            log(&format!("Spotify found: root pid {root}, all {:?}", procs.pids));
             break root;
         }
         set_status(status, |s| s.text = "Waiting for Spotify…".into());
@@ -114,27 +156,41 @@ fn run(on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<Direc
     // 2. Ouvrir la capture de son arbre de processus.
     // SAFETY : appels COM / Win32 sur des objets qu'on vient de créer.
     let (client, format_float) = unsafe { open_loopback(root) }?;
+    log(&format!("audio client ready ({})", if format_float { "float" } else { "16-bit" }));
     let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| format!("Capture service: {e}"))?;
+    log("capture service ok");
     let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(|e| e.to_string())?;
     let _event_guard = HandleGuard(event);
     unsafe { client.SetEventHandle(event) }.map_err(|e| format!("Capture event: {e}"))?;
     unsafe { client.Start() }.map_err(|e| format!("Capture start: {e}"))?;
+    log("capture started");
 
     // 3. Boucle de capture. Toutes les secondes : Spotify toujours là, volume
     // toujours baissé (une nouvelle session peut apparaître), état affiché.
-    let gain = 1.0 / QUIET_LEVEL;
+    // Compensation : seulement une fois Spotify baissé, et 150 ms après (le temps
+    // que le son déjà en route passe) : au pire un court creux, jamais un son
+    // remonté de 60 dB par erreur.
+    let mut gain = 1.0f32;
+    let mut lowered_at: Option<Instant> = None;
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
     let mut peak = 0f32;
-    let mut last_check = Instant::now() - Duration::from_secs(10);
+    let mut last_check: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
-        if last_check.elapsed() >= Duration::from_secs(1) {
-            last_check = Instant::now();
+        if lowered_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(150)) {
+            gain = 1.0 / QUIET_LEVEL;
+        }
+        if last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            last_check = Some(Instant::now());
             let procs = spotify_processes();
             if !procs.pids.contains(&root) {
                 unsafe { client.Stop() }.ok();
                 return Err("Spotify was closed. Waiting for it to come back…".into());
             }
             let lowered = lower_spotify_volume(&procs.pids);
+            if lowered > 0 && lowered_at.is_none() {
+                log(&format!("Spotify lowered ({lowered} session(s))"));
+                lowered_at = Some(Instant::now());
+            }
             let peak_db = 20.0 * peak.max(1e-9).log10();
             set_status(status, |s| {
                 s.capturing = true;
@@ -237,11 +293,13 @@ unsafe fn open_loopback(pid: u32) -> Result<(IAudioClient, bool), String> {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Handler(tx).into();
+    log("activating process loopback");
     let operation = unsafe {
         ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&prop), &handler)
     }
     .map_err(|e| format!("Direct capture unavailable (Windows 10 2004 or newer needed): {e}"))?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "Direct capture: no answer from Windows.".to_string())?;
+    log("activation completed");
     let mut result = windows::core::HRESULT::default();
     let mut iface: Option<windows::core::IUnknown> = None;
     unsafe { operation.GetActivateResult(&mut result, &mut iface) }.map_err(|e| format!("Direct capture: {e}"))?;
