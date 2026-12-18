@@ -6,6 +6,7 @@
 
 mod eq_graph;
 mod panel;
+mod vinyl;
 mod visualizer;
 
 use std::f32::consts::PI;
@@ -921,6 +922,7 @@ pub struct RadioApp<'a> {
     art: Option<ArtTexture>,
     /// Vinyle : angle (radians) et vitesse de rotation (radians/s, lissée).
     vinyl_angle: f32,
+    vinyl: vinyl::VinylTextures,
     vinyl_speed: f32,
     /// Couleur du halo : celle de la pochette si possible, sinon l'accent.
     halo: Color32,
@@ -1035,6 +1037,7 @@ impl<'a> RadioApp<'a> {
             panel_t: 0.0,
             width_anim: None,
             vinyl_angle: 0.0,
+            vinyl: vinyl::VinylTextures::new(&cc.egui_ctx),
             vinyl_speed: 0.0,
             thumbbar: platform::ThumbBar::new(),
             new_preset_name: String::new(),
@@ -1320,38 +1323,18 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
         let p = ui.painter();
         let c = rect.center();
         let r = rect.width().min(rect.height()) / 2.0;
-        let label_r = r * 0.6;
+        let label_r = r * vinyl::LABEL;
         if let Some(art) = &self.art {
             glow(p, c, r * 1.8, art.dominant, 0.5 + self.bass_energy);
         }
 
-        // Disque et sillons.
-        p.circle_filled(c, r, Color32::from_rgb(0x0f, 0x10, 0x12));
-        let grooves = (r * 0.28).clamp(5.0, 26.0) as usize;
-        for i in 0..grooves {
-            let t = i as f32 / grooves as f32;
-            let alpha = if i % 2 == 0 { 9 } else { 5 };
-            p.circle_stroke(c, lerp(label_r + 2.0, r - 2.0, t), Stroke::new(0.7, Color32::from_white_alpha(alpha)));
-        }
-        p.circle_stroke(c, r - 0.5, Stroke::new(1.0, Color32::from_white_alpha(14)));
-
-        // Reflet : deux lueurs opposées, fixes pendant que le disque tourne.
+        // Ombre portée, puis le disque (matière + reflets, teintés par l'accent).
+        p.circle_filled(c + Vec2::new(0.0, r * 0.05), r * 1.01, Color32::from_black_alpha(70));
+        let square = Rect::from_center_size(c, Vec2::splat(2.0 * r));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        p.image(self.vinyl.body.id(), square, uv, vinyl::body_tint(accent()));
+        p.image(self.vinyl.shine.id(), square, uv, vinyl::shine_tint(accent()));
         let segs = 96;
-        let mut sheen = egui::Mesh::default();
-        for k in 0..=segs {
-            let a = k as f32 / segs as f32 * TAU;
-            let shine = ((a - 0.9).cos().abs()).powf(14.0);
-            let alpha = (shine * 30.0) as u8;
-            let dir = Vec2::new(a.cos(), a.sin());
-            sheen.colored_vertex(c + dir * (label_r + 1.0), Color32::from_white_alpha(alpha / 3));
-            sheen.colored_vertex(c + dir * (r - 1.0), Color32::from_white_alpha(alpha));
-            if k > 0 {
-                let i = (k as u32) * 2;
-                sheen.add_triangle(i - 2, i - 1, i);
-                sheen.add_triangle(i - 1, i + 1, i);
-            }
-        }
-        p.add(egui::Shape::mesh(sheen));
 
         // Étiquette : la pochette, tournée de l'angle du disque.
         match &self.art {
@@ -1385,9 +1368,23 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
                 p.line_segment([c + mark * label_r * 0.35, c + mark * label_r * 0.8], Stroke::new((r * 0.05).max(1.5), accent()));
             }
         }
-        p.circle_stroke(c, label_r + 0.3, Stroke::new(1.0, Color32::from_black_alpha(90)));
+        // Reflet sur l'étiquette, fixe lui aussi : plus fort face à la lampe.
+        let mut gloss = egui::Mesh::default();
+        gloss.colored_vertex(c, Color32::TRANSPARENT);
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * TAU;
+            let facing = (a - vinyl::LIGHT).cos().max(0.0);
+            gloss.colored_vertex(c + Vec2::new(a.cos(), a.sin()) * label_r, Color32::from_white_alpha((facing.powi(3) * 34.0) as u8));
+            if k > 0 {
+                gloss.add_triangle(0, k as u32, k as u32 + 1);
+            }
+        }
+        p.add(egui::Shape::mesh(gloss));
+        p.circle_stroke(c, label_r + 0.3, Stroke::new(1.0, Color32::from_black_alpha(110)));
         // Trou central.
-        p.circle_filled(c, (r * 0.045).max(1.8), Color32::from_rgb(0x0b, 0x0b, 0x0d));
+        let hole = (r * 0.045).max(1.8);
+        p.circle_filled(c, hole * 1.9, Color32::from_white_alpha(18));
+        p.circle_filled(c, hole, Color32::from_rgb(0x0b, 0x0b, 0x0d));
     }
 
     // --- Mode complet ------------------------------------------------------------
