@@ -1002,6 +1002,7 @@ impl<'a> RadioApp<'a> {
                     self.core.toggle_radio();
                 }
                 PlatformEvent::Quit => {
+                    crate::crashlog::log("quit: requested from the tray");
                     self.core.quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }

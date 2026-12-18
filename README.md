@@ -2,26 +2,21 @@
 
 A small Windows and Mac app, written in Rust, that gives an **FM radio sound** to whatever Spotify (or any other app) is playing.
 
-Spotify doesn't give access to its audio stream. So Radio FX processes the sound **after** Spotify: Spotify plays into a virtual audio cable, Radio FX reads that cable, processes the sound, then sends it to your headphones or speakers.
+Spotify doesn't give access to its audio stream. So Radio FX processes the sound **after** Spotify. On Windows it captures Spotify's sound directly; on Mac, Spotify plays into a virtual audio cable that Radio FX reads.
 
 ```
-Spotify ──► CABLE Input ══► CABLE Output ──► Radio FX ──► Headphones / speakers
+Windows:  Spotify ──► Radio FX (direct capture) ──► Headphones / speakers
+Mac:      Spotify ──► BlackHole ──► Radio FX ──► Headphones / speakers
 ```
 
 ## Install on Windows
 
-1. Install **VB-CABLE** (free) from [vb-audio.com/Cable](https://vb-audio.com/Cable/): run `VBCABLE_Setup_x64.exe` as administrator, then restart.
-2. Keep your headphones as the Windows default output.
-3. In **Windows Settings > System > Sound > Volume mixer**, set the **Spotify** output to **CABLE Input**. Only Spotify then goes through the processing.
-4. Run `radio-fx.exe`. The app finds the cable on its own and starts.
+1. Download `radio-fx.exe` from the **latest** release and run it. Nothing else to install (Windows 10 version 2004 or newer).
+2. Play a song in Spotify. The input in **Settings** is **Spotify (direct)**.
 
-The cable and the output can run at different sample rates (44.1 / 48 kHz…): Radio FX converts between them.
+**How the direct capture works.** Windows can capture one app's sound, but only *after* its volume in the mixer, and Spotify keeps playing in your headphones too. So Radio FX lowers Spotify by 60 dB through its per-channel levels in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which Radio FX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. Spotify's levels come back when Spotify closes, when you quit Radio FX or switch to a cable, and at the next launch after a crash. If Radio FX quits while Spotify is closed, a small hidden helper waits for Spotify to restore them.
 
-## Experimental: without VB-CABLE (Windows)
-
-The `direct-capture` branch captures Spotify's sound directly, with no virtual cable (Windows 10 version 2004 or newer). Download `radio-fx.exe` from the **experimental** release, then in **Settings > Input** pick **Spotify (direct, experimental)**.
-
-Windows can only capture an app's sound *after* its volume in the mixer, and Spotify keeps playing in your headphones. So Radio FX lowers Spotify by 60 dB through its per-channel levels in the mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which Radio FX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. The previous levels come back when you switch back to the cable, quit, or relaunch after a crash.
+**With a virtual cable instead (optional).** Install [VB-CABLE](https://vb-audio.com/Cable/), set Spotify's output to **CABLE Input** in **Windows Settings > System > Sound > Volume mixer**, then pick **CABLE Output** as the input in Radio FX. The cable and the output can run at different sample rates: Radio FX converts between them.
 
 ## Install on Mac
 
@@ -127,6 +122,8 @@ src/
 │   ├── eq_graph.rs    Frequency graph and EQ points
 │   └── visualizer.rs  Fullscreen visualizer
 ├── audio.rs       Capture and playback (cpal / WASAPI), ring buffer, clock drift
+├── direct.rs      Direct capture of Spotify on Windows (process loopback)
+├── crashlog.rs    Diagnostic log (radio-fx.log in the settings folder)
 ├── platform.rs    System tray, global hotkey, launch at startup, system volume (Windows)
 ├── config.rs      Saves the settings
 ├── params.rs      Settings, presets, lock-free shared meters (atomics)
@@ -147,7 +144,9 @@ assets/            Icons (regenerate with `cargo test export_icon -- --ignored`)
 packaging/macos/   Info.plist and .app build script
 ```
 
-The only `unsafe` blocks are system calls in `platform.rs` (single instance, tray message loop, system volume, taskbar buttons, local time) and `media.rs` (WinRT setup), each with a comment.
+The only `unsafe` blocks are system calls in `platform.rs` (single instance, tray message loop, system volume, taskbar buttons, local time), `direct.rs` (process loopback capture, Spotify's mixer levels), `crashlog.rs` (crash filter) and `media.rs` (WinRT setup), each with a comment.
+
+A diagnostic log, `radio-fx.log`, sits next to the settings: direct capture steps, the followed media player, panics and native crashes.
 
 `RADIO_FX_DEMO=1` animates the meters without audio, which helps when working on the interface.
 

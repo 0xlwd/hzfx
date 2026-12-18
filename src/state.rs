@@ -171,6 +171,13 @@ impl Core {
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("blackhole")))
             .or_else(|| self.inputs.iter().position(|d| is_cable(&d.name)));
 
+        // Windows sans câble virtuel : capture directe de Spotify, rien à installer.
+        #[cfg(windows)]
+        if self.sel_in.is_none() && !self.direct {
+            self.direct = true;
+            crate::crashlog::log("no virtual cable: direct capture of Spotify");
+        }
+
         let default_out = audio::default_output_name().filter(|n| !is_cable(n));
         self.sel_out = find(&self.outputs, &want_out)
             .or_else(|| find(&self.outputs, &default_out))

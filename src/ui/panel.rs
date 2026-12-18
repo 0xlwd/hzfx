@@ -567,8 +567,9 @@ impl RadioApp<'_> {
             }
             note(
                 ui,
-                "Experimental. Set Spotify back to the default output in the Windows sound settings. \
-                 Radio FX lowers Spotify by 60 dB in the volume mixer and compensates in the capture.",
+                "Radio FX captures Spotify directly, without a virtual cable. It lowers Spotify by 60 dB \
+                 in the Windows mixer (inaudible) and compensates in the capture. Spotify should play \
+                 to the default output.",
             );
         }
         if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
@@ -730,4 +731,4 @@ fn hour_value(h: &mut u8) -> egui::DragValue<'_> {
 }
 
 /// Nom de l'entrée « capture directe » dans la liste.
-const DIRECT_LABEL: &str = "Spotify (direct, experimental)";
+const DIRECT_LABEL: &str = "Spotify (direct)";

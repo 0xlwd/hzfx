@@ -85,6 +85,9 @@ fn main() {
                 eprintln!("Can't open the window: {e}");
                 break;
             }
+            if core.quit {
+                crashlog::log("quit: window closed");
+            }
             core.save_now();
             // Le visualiseur plein écran ne doit pas revenir à la réouverture.
             core.visualizer = false;
@@ -111,9 +114,11 @@ fn main() {
         }
     }
     core.save_now();
+    crashlog::log("quit: settings saved");
     // Arrêter la capture directe remet le volume de Spotify… s'il est lancé.
     // Sinon, un processus de secours attend son retour.
     drop(core);
+    crashlog::log("quit: audio stopped");
     #[cfg(windows)]
     if direct::restore_pending() {
         direct::spawn_restorer();
