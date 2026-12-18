@@ -384,6 +384,10 @@ fn capture_loop(
 
             let block_peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
             shared.peak_bits.fetch_max(block_peak.to_bits(), Ordering::Relaxed);
+            // Pour l'aperçu du morceau : l'app capturée joue vraiment.
+            if block_peak > 1e-6 {
+                crate::media::note_app_sound();
+            }
             let since = shared.lowered_since_ms.load(Ordering::Relaxed);
             // Pendant les 150 ms qui suivent la baisse, du son d'avant est encore en
             // route : la compensation n'est pas encore active, rien à surveiller.

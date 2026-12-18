@@ -7,6 +7,7 @@
 //!
 //! Tout se passe dans un thread de fond.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -245,13 +246,29 @@ impl Tracker {
 
 /// Morceau d'identifiant du lecteur à préférer (l'app capturée par Radio FX).
 static PREFERRED_APP: Mutex<String> = Mutex::new(String::new());
+/// Capture directe : n'afficher que l'app capturée, rien d'autre.
+static ONLY_PREFERRED: AtomicBool = AtomicBool::new(false);
+/// Dernier moment (ms depuis 1970) où l'app capturée a fait du son.
+static APP_SOUND_MS: AtomicU64 = AtomicU64::new(0);
 
-/// Préfère le lecteur dont l'identifiant contient `key` (ex. « spotify »).
+/// Suit le lecteur dont l'identifiant contient `key` (ex. « spotify »).
+/// Avec `only`, les autres lecteurs (navigateur, vidéos…) sont ignorés.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn set_preferred_app(key: &str) {
+pub fn set_followed_app(key: &str, only: bool) {
     if let Ok(mut k) = PREFERRED_APP.lock() {
         *k = key.to_lowercase();
     }
+    ONLY_PREFERRED.store(only, Ordering::Relaxed);
+}
+
+/// Appelé par la capture directe quand l'app capturée joue du son.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn note_app_sound() {
+    APP_SOUND_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(windows)]
@@ -259,10 +276,91 @@ fn preferred_app() -> String {
     PREFERRED_APP.lock().map(|k| if k.is_empty() { "spotify".to_string() } else { k.clone() }).unwrap_or_default()
 }
 
+/// L'app capturée a fait du son il y a moins d'une seconde.
+#[cfg(windows)]
+fn app_audible() -> bool {
+    now_ms().saturating_sub(APP_SOUND_MS.load(Ordering::Relaxed)) < 1000
+}
+
+/// Choix du lecteur en capture directe. Windows ne dit pas quel processus est
+/// derrière un lecteur, et certains identifiants sont illisibles (Spotify :
+/// « Chromium.X6IA… »). On reconnaît donc l'app :
+/// - à son nom dans l'identifiant ;
+/// - sinon, à un identifiant appris : quand l'app capturée fait du son et qu'un
+///   seul lecteur joue (ou qu'un lecteur démarre en même temps que le son),
+///   c'est le sien.
+///
+/// Sans correspondance : rien (« Nothing playing »), plutôt qu'une vidéo du
+/// navigateur.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Pick {
+    index: Option<usize>,
+    learn: Option<usize>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_only_app(states: &[(String, bool)], key: &str, learned: &[String], audible: bool, started_with_sound: Option<usize>) -> Pick {
+    let ours = |id: &String| id.to_lowercase().contains(key) || learned.contains(id);
+    let mine: Vec<usize> = (0..states.len()).filter(|&i| ours(&states[i].0)).collect();
+    if let Some(&i) = mine.iter().find(|&&i| states[i].1).or(mine.first()) {
+        return Pick { index: Some(i), learn: None };
+    }
+    if audible {
+        let playing: Vec<usize> = (0..states.len()).filter(|&i| states[i].1).collect();
+        let found = match playing[..] {
+            [only] => Some(only),
+            _ => started_with_sound,
+        };
+        if let Some(i) = found {
+            return Pick { index: Some(i), learn: Some(i) };
+        }
+    }
+    Pick { index: None, learn: None }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::{pick_only_app, Pick};
+
+    fn s(v: &[(&str, bool)]) -> Vec<(String, bool)> {
+        v.iter().map(|(i, p)| (i.to_string(), *p)).collect()
+    }
+
+    #[test]
+    fn named_app_wins() {
+        let st = s(&[("Firefox", true), ("Spotify.exe", false)]);
+        assert_eq!(pick_only_app(&st, "spotify", &[], false, None), Pick { index: Some(1), learn: None });
+    }
+
+    #[test]
+    fn browser_alone_is_ignored_when_app_is_silent() {
+        let st = s(&[("308046B0AF4A39CB", true)]);
+        assert_eq!(pick_only_app(&st, "spotify", &[], false, None), Pick { index: None, learn: None });
+    }
+
+    #[test]
+    fn learns_the_only_player_while_app_sounds() {
+        let st = s(&[("308046B0AF4A39CB", false), ("Chromium.X6IA", true)]);
+        assert_eq!(pick_only_app(&st, "spotify", &[], true, None), Pick { index: Some(1), learn: Some(1) });
+        let learned = vec!["Chromium.X6IA".to_string()];
+        let paused = s(&[("308046B0AF4A39CB", true), ("Chromium.X6IA", false)]);
+        assert_eq!(pick_only_app(&paused, "spotify", &learned, false, None), Pick { index: Some(1), learn: None });
+    }
+
+    #[test]
+    fn two_players_need_a_matching_start() {
+        let st = s(&[("308046B0AF4A39CB", true), ("Chromium.X6IA", true)]);
+        assert_eq!(pick_only_app(&st, "spotify", &[], true, None), Pick { index: None, learn: None });
+        assert_eq!(pick_only_app(&st, "spotify", &[], true, Some(1)), Pick { index: Some(1), learn: Some(1) });
+    }
+}
+
 #[cfg(windows)]
 mod backend {
-    use super::{decode_artwork, MediaCommand, RawTrack, Tracker};
+    use super::{app_audible, decode_artwork, pick_only_app, MediaCommand, RawTrack, Tracker, ONLY_PREFERRED};
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -306,7 +404,47 @@ mod backend {
     /// 4. un autre qui joue ;
     /// 5. celui qu'on suivait (en pause), même d'un lancement à l'autre ;
     /// 6. au tout premier lancement, celui que Windows désigne comme actuel.
-    fn pick_session(manager: &Manager, last_id: &str, was_playing: &mut HashMap<String, bool>) -> Option<Session> {
+    /// Ce que le choix du lecteur retient d'un tour à l'autre.
+    #[derive(Default)]
+    struct Follow {
+        was_playing: HashMap<String, bool>,
+        /// Identifiants appris par app (« clé identifiant » par ligne).
+        learned: Vec<(String, String)>,
+        audible: bool,
+        sound_started: Option<Instant>,
+        /// Lecteur appris qui « joue » alors que l'app reste muette : depuis quand.
+        silent_since: Option<Instant>,
+    }
+
+    fn learned_path() -> Option<std::path::PathBuf> {
+        crate::config::dir().map(|d| d.join("media_ids.txt"))
+    }
+
+    impl Follow {
+        fn load() -> Self {
+            let learned = learned_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(k, i)| (k.to_string(), i.to_string()))
+                .collect();
+            Self { learned, ..Default::default() }
+        }
+
+        fn learned_for(&self, key: &str) -> Vec<String> {
+            self.learned.iter().filter(|(k, _)| k == key).map(|(_, i)| i.clone()).collect()
+        }
+
+        fn save(&self) {
+            if let Some(p) = learned_path() {
+                let text: String = self.learned.iter().map(|(k, i)| format!("{k}\t{i}\n")).collect();
+                let _ = std::fs::write(p, text);
+            }
+        }
+    }
+
+    fn pick_session(manager: &Manager, last_id: &str, follow: &mut Follow) -> Option<Session> {
         let sessions: Vec<Session> = manager.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
         let id = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
         let playing = |s: &Session| {
@@ -315,6 +453,7 @@ mod backend {
         let states: Vec<(String, bool)> = sessions.iter().map(|s| (id(s), playing(s))).collect();
         // Lecteur qui joue et ne jouait pas au tour d'avant (ou qui vient
         // d'apparaître). Pas au premier tour : on ne sait pas encore qui jouait.
+        let was_playing = &mut follow.was_playing;
         let first_poll = was_playing.is_empty();
         let just_started = if first_poll {
             None
@@ -322,6 +461,42 @@ mod backend {
             states.iter().position(|(i, p)| *p && was_playing.get(i) != Some(&true))
         };
         *was_playing = states.iter().cloned().collect();
+
+        if ONLY_PREFERRED.load(Ordering::Relaxed) {
+            let key = super::preferred_app();
+            let audible = app_audible();
+            if audible && !follow.audible {
+                follow.sound_started = Some(Instant::now());
+            }
+            follow.audible = audible;
+            let sound_is_new = follow.sound_started.is_some_and(|t| t.elapsed() < Duration::from_millis(2500));
+            let learned = follow.learned_for(&key);
+            let pick = pick_only_app(&states, &key, &learned, audible, just_started.filter(|_| audible && sound_is_new));
+            if let Some(i) = pick.learn {
+                let new_id = states[i].0.clone();
+                crate::crashlog::log(&format!("media: {key} plays as \"{new_id}\" (learned)"));
+                follow.learned.push((key.clone(), new_id));
+                follow.save();
+            }
+            // Un identifiant appris par erreur (il « joue » mais l'app reste muette
+            // longtemps) est oublié.
+            let wrong = pick.index.filter(|&i| states[i].1 && !audible && learned.contains(&states[i].0));
+            match wrong {
+                Some(i) => {
+                    let since = *follow.silent_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() > Duration::from_secs(8) {
+                        let bad = states[i].0.clone();
+                        crate::crashlog::log(&format!("media: \"{bad}\" is not {key} (forgotten)"));
+                        follow.learned.retain(|(k, id)| !(k == &key && id == &bad));
+                        follow.save();
+                        follow.silent_since = None;
+                        return None;
+                    }
+                }
+                None => follow.silent_since = None,
+            }
+            return pick.index.map(|i| sessions[i].clone());
+        }
 
         let preferred = super::preferred_app();
         if let Some(i) = states.iter().position(|(i, _)| i.to_lowercase().contains(&preferred)) {
@@ -429,13 +604,13 @@ mod backend {
         };
         let mut last_app = String::new();
         let mut last_seen = String::new();
-        let mut was_playing: HashMap<String, bool> = HashMap::new();
+        let mut follow = Follow::load();
         let mut remembered = remembered_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         loop {
-            let session = pick_session(&manager, &remembered, &mut was_playing);
+            let session = pick_session(&manager, &remembered, &mut follow);
             let app = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string_lossy()).unwrap_or_default();
             if app != last_app {
                 crate::crashlog::log(&format!(

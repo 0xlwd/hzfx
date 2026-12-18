@@ -139,7 +139,7 @@ impl Core {
         if !core.direct {
             crate::direct::restore_volumes_now();
         }
-        crate::media::set_preferred_app(&core.direct_media_key());
+        crate::media::set_followed_app(&core.direct_media_key(), core.direct);
         core.params.user_eq.set(core.user_eq.clone());
         core.params.headphone.set(core.headphone.clone());
         core.refresh_devices();
@@ -317,7 +317,7 @@ impl Core {
         if let Some(id) = app {
             self.direct_app = id.to_string();
         }
-        crate::media::set_preferred_app(&self.direct_media_key());
+        crate::media::set_followed_app(&self.direct_media_key(), self.direct);
         self.engine = None;
         self.start();
         self.mark_dirty();
