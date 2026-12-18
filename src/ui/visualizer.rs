@@ -49,8 +49,8 @@ impl RadioApp<'_> {
         }
 
         // Pochette (ou disque de repli).
-        let art_rect = Rect::from_center_size(center, Vec2::splat(base * 1.38));
-        p.circle_filled(center, base * 1.02, Color32::from_black_alpha(160));
+        // Vinyle (la pochette en étiquette) au centre de l'anneau.
+        let art_rect = Rect::from_center_size(center, Vec2::splat(base * 2.0));
         self.draw_art(ui, art_rect);
 
         // Titre, artiste, paroles.

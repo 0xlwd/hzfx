@@ -68,7 +68,7 @@ In the side panel:
 
 **Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 
-Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
+Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). They sit on an **FM dial**: click a station or drag the needle, it snaps to the nearest one. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
 
 Three stations, next to the title of the Processing card:
 
@@ -90,7 +90,9 @@ Drag the knobs up and down. **Shift** gives fine control, and a **double-click**
 - Drop an Equalizer APO config file on the window to import it as headphone correction. Then turn off Equalizer APO for those headphones, or the correction is applied twice.
 - The button in the corner of the spectrum opens the **fullscreen visualizer** (Esc to exit).
 - The **progress bar** under the title lets you seek in the song (click or drag).
+- The artwork is the label of a **spinning vinyl**, which slows down and stops on pause.
 - The window background slowly takes the **colors of the artwork**.
+- Values (dB, %, LUFS, time) use an **LCD segment display** font, like a car radio.
 - **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
 - The **Test** tab runs a **blind test**: 5 rounds where A and B are the original and the radio sound in random order, at matched volume.
 - Radio FX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
@@ -156,4 +158,4 @@ A diagnostic log, `radio-fx.log`, sits next to the settings: direct capture step
 
 MIT, see [LICENSE](LICENSE).
 
-Fonts: [Space Grotesk](https://github.com/floriankarsten/space-grotesk) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), both under the SIL Open Font License (`assets/fonts/`).
+Fonts: [Space Grotesk](https://github.com/floriankarsten/space-grotesk), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [DSEG](https://github.com/keshikan/DSEG), all under the SIL Open Font License (`assets/fonts/`).

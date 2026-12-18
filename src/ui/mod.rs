@@ -164,6 +164,65 @@ fn mono(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: 
     p.text(pos, align, s, FontId::monospace(size), color);
 }
 
+/// Valeur façon afficheur à cristaux liquides (DSEG14) : les chiffres en
+/// segments, avec les segments éteints très pâles derrière, comme sur un
+/// autoradio. Les unités (dB, %, LUFS, « / ») restent en JetBrains Mono pour
+/// rester lisibles.
+fn lcd(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
+    lcd_on(p, pos, align, s, size, color, None);
+}
+
+/// Comme `lcd`, sur un fond plein (pour passer devant des graduations).
+fn lcd_on(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32, bg: Option<Color32>) {
+    let s = s.replace('\u{2212}', "-");
+    let is_lcd = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | ':');
+    // Découpe en morceaux « segments » / « texte ».
+    let mut runs: Vec<(bool, String)> = Vec::new();
+    for c in s.chars() {
+        let kind = is_lcd(c);
+        match runs.last_mut() {
+            Some((k, t)) if *k == kind || c == ' ' => t.push(c),
+            _ => runs.push((kind, c.to_string())),
+        }
+    }
+    let seg = FontId::new(size * 1.0, egui::FontFamily::Name("lcd".into()));
+    let txt = FontId::monospace(size * 0.82);
+    let gap = size * 0.18;
+    let pieces: Vec<_> = runs
+        .iter()
+        .filter(|(_, t)| !t.trim().is_empty())
+        .map(|(k, t)| {
+            let t = t.trim().to_owned();
+            let font = if *k { seg.clone() } else { txt.clone() };
+            let ghost = k.then(|| {
+                let g: String = t.chars().map(|c| if matches!(c, '.' | ':') { c } else { '~' }).collect();
+                p.layout_no_wrap(g, seg.clone(), color.gamma_multiply(0.06))
+            });
+            let col = if *k { color } else { color.gamma_multiply(0.75) };
+            (p.layout_no_wrap(t, font, col), ghost)
+        })
+        .collect();
+    if pieces.is_empty() {
+        return;
+    }
+    let width: f32 = pieces.iter().map(|(g, _)| g.size().x).sum::<f32>() + gap * (pieces.len() - 1) as f32;
+    let height = pieces.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max);
+    let rect = align.anchor_size(pos, Vec2::new(width, height));
+    if let Some(bg) = bg {
+        p.rect_filled(rect.expand2(Vec2::new(3.0, 1.0)), CornerRadius::same(3), bg);
+    }
+    let mut x = rect.left();
+    for (galley, ghost) in pieces {
+        let w = galley.size().x;
+        let top = rect.center().y - galley.size().y / 2.0;
+        if let Some(ghost) = ghost {
+            p.galley(Pos2::new(x + w - ghost.size().x, top), ghost, Color32::PLACEHOLDER);
+        }
+        p.galley(Pos2::new(x, top), galley, Color32::PLACEHOLDER);
+        x += w + gap;
+    }
+}
+
 /// Texte sur une seule ligne, coupé avec « … » s'il dépasse `max_width`.
 fn text_ellipsis(p: &egui::Painter, pos: Pos2, s: &str, size: f32, color: Color32, max_width: f32) {
     let mut job = egui::text::LayoutJob::simple_singleline(s.to_owned(), FontId::proportional(size), color);
@@ -354,6 +413,93 @@ fn activated(r: &egui::Response) -> bool {
 
 /// Sélecteur à plusieurs positions avec curseur glissant.
 /// `selected` = None : aucun choix actif (le curseur s'efface).
+/// Fréquences des presets sur le cadran FM (MHz).
+const DIAL_STATIONS: [f32; 4] = [89.6, 94.8, 101.2, 106.4];
+const DIAL_BAND: (f32, f32) = (87.5, 108.0);
+
+/// Cadran FM : une réglette de 87,5 à 108 MHz, une station par preset et une
+/// aiguille qui glisse de l'une à l'autre. Clic sur une station, ou glisser
+/// l'aiguille : elle se cale sur la station la plus proche.
+fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
+    let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
+    let ctx = ui.ctx().clone();
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(8), SURFACE);
+
+    let scale = rect.shrink2(Vec2::new(16.0, 0.0));
+    let x_of = |mhz: f32| lerp(scale.left(), scale.right(), (mhz - DIAL_BAND.0) / (DIAL_BAND.1 - DIAL_BAND.0));
+    let mhz_of = |x: f32| lerp(DIAL_BAND.0, DIAL_BAND.1, ((x - scale.left()) / scale.width()).clamp(0.0, 1.0));
+    let n = labels.len().min(DIAL_STATIONS.len());
+    let nearest = |x: f32| (0..n).min_by(|&a, &b| (x_of(DIAL_STATIONS[a]) - x).abs().total_cmp(&(x_of(DIAL_STATIONS[b]) - x).abs()));
+
+    // Graduations : tous les 0,5 MHz, plus hautes tous les 2 MHz.
+    let mut f = 88.0;
+    while f <= DIAL_BAND.1 + 0.01 {
+        let major = (f - 88.0).rem_euclid(2.0) < 0.01;
+        let h = if major { 6.0 } else { 3.0 };
+        let x = x_of(f);
+        p.line_segment([Pos2::new(x, rect.bottom() - 4.0 - h), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(1.0, MUTED.gamma_multiply(if major { 0.55 } else { 0.3 })));
+        f += 0.5;
+    }
+
+    // Stations : le nom au-dessus de sa fréquence.
+    let hovered = response.hover_pos().filter(|_| !response.dragged()).and_then(|pos| nearest(pos.x));
+    for i in 0..n {
+        let color = if selected == Some(i) {
+            TEXT
+        } else if hovered == Some(i) {
+            mix(MUTED, TEXT, 0.6)
+        } else {
+            MUTED
+        };
+        text(&p, Pos2::new(x_of(DIAL_STATIONS[i]), rect.top() + 10.0), Align2::CENTER_CENTER, labels[i], 11.0, color);
+    }
+
+    // Aiguille : suit le doigt pendant qu'on la fait glisser, sinon glisse vers la
+    // station choisie (et reste sur la dernière, estompée, en réglage perso).
+    let remembered: Option<usize> = ctx.data(|d| d.get_temp(id.with("last")));
+    let last = selected.or(remembered).unwrap_or(0).min(n.saturating_sub(1));
+    if let Some(i) = selected {
+        ctx.data_mut(|d| d.insert_temp(id.with("last"), i));
+    }
+    let target = x_of(DIAL_STATIONS[last]);
+    let x = match response.interact_pointer_pos().filter(|_| response.dragged()) {
+        Some(pos) => {
+            let x = x_of(mhz_of(pos.x));
+            // Le glissé devient la nouvelle position de départ de l'animation.
+            ctx.data_mut(|d| d.insert_temp(id.with("needle"), (x, x, 0.0f64, x)));
+            x
+        }
+        None => animate_eased(&ctx, id.with("needle"), target, 0.45),
+    };
+    let strength = if selected.is_some() { 1.0 } else { 0.45 };
+    let needle = accent().gamma_multiply(strength);
+    // Sous les noms des stations, pour ne pas les barrer.
+    let (top, bottom) = (rect.top() + 17.0, rect.bottom() - 2.0);
+    for (w, a) in [(6.0, 0.12), (3.0, 0.25)] {
+        p.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], Stroke::new(w, needle.gamma_multiply(a)));
+    }
+    p.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], Stroke::new(1.5, needle));
+    p.circle_filled(Pos2::new(x, top), 2.0, needle);
+    if response.dragged() {
+        lcd_on(&p, Pos2::new(x + if x > rect.center().x { -7.0 } else { 7.0 }, rect.bottom() - 8.0),
+            if x > rect.center().x { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+            &format!("{:.1}", mhz_of(x)), 10.0, accent(), Some(SURFACE));
+    }
+    if response.hovered() || response.dragged() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let pointer = response.interact_pointer_pos().map(|p| p.x);
+    if activated(&response) || (response.drag_stopped() && pointer.is_some()) {
+        let choice = pointer.and_then(nearest);
+        if choice.is_some() && choice != selected {
+            return choice;
+        }
+    }
+    None
+}
+
 fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
@@ -724,7 +870,7 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     p.line_segment([center + dir * (disc - 10.0), center + dir * (disc - 4.0)], Stroke::new(2.5, mix(TEXT, accent(), hover)));
 
     text(&p, Pos2::new(rect.center().x, rect.top() + 80.0), Align2::CENTER_TOP, spec.label, 12.5, TEXT);
-    mono(&p, Pos2::new(rect.center().x, rect.top() + 97.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(MUTED, accent(), hover));
+    lcd(&p, Pos2::new(rect.center().x, rect.top() + 98.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(MUTED, accent(), hover));
     changed
 }
 
@@ -773,6 +919,9 @@ pub struct RadioApp<'a> {
     /// Valeurs affichées des potards (animées vers les vraies valeurs).
     knob_shown: [f32; KNOBS.len()],
     art: Option<ArtTexture>,
+    /// Vinyle : angle (radians) et vitesse de rotation (radians/s, lissée).
+    vinyl_angle: f32,
+    vinyl_speed: f32,
     /// Couleur du halo : celle de la pochette si possible, sinon l'accent.
     halo: Color32,
     /// Couleurs du fond animé (animées vers la palette de la pochette).
@@ -807,8 +956,8 @@ pub struct RadioApp<'a> {
     demo: bool,
 }
 
-/// Space Grotesk for text, JetBrains Mono for values. egui's own fonts stay
-/// behind them as a fallback for symbols they don't have.
+/// Space Grotesk for text, JetBrains Mono for small labels, DSEG14 (LCD
+/// segments) for values. egui's own fonts stay behind as a fallback.
 fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
     use std::sync::Arc;
@@ -820,6 +969,9 @@ fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
         fonts.families.entry(family).or_default().insert(0, name.into());
     }
+    // Afficheur à cristaux liquides pour les valeurs (repli : JetBrains Mono).
+    fonts.font_data.insert("dseg14".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/DSEG14Classic-Regular.ttf"))));
+    fonts.families.insert(FontFamily::Name("lcd".into()), vec!["dseg14".into(), "jetbrains-mono".into()]);
     ctx.set_fonts(fonts);
 }
 
@@ -850,7 +1002,7 @@ impl<'a> RadioApp<'a> {
             let image = egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba);
             ArtTexture {
                 version: u64::MAX,
-                texture: cc.egui_ctx.load_texture("art", image, egui::TextureOptions::LINEAR),
+                texture: cc.egui_ctx.load_texture("art", image, Self::ART_TEXTURE),
                 dominant: Color32::from_rgb(0xd8, 0x4a, 0xc8),
                 palette: [
                     Color32::from_rgb(0x4a, 0x3a, 0xe0),
@@ -882,6 +1034,8 @@ impl<'a> RadioApp<'a> {
             main_bottom: 0.0,
             panel_t: 0.0,
             width_anim: None,
+            vinyl_angle: 0.0,
+            vinyl_speed: 0.0,
             thumbbar: platform::ThumbBar::new(),
             new_preset_name: String::new(),
             lyrics_scroll: 0.0,
@@ -950,7 +1104,7 @@ impl<'a> RadioApp<'a> {
                     texture: ctx.load_texture(
                         "art",
                         egui::ColorImage::from_rgba_unmultiplied([a.width, a.height], &a.rgba),
-                        egui::TextureOptions::LINEAR,
+                        Self::ART_TEXTURE,
                     ),
                     dominant: Color32::from_rgb(a.dominant[0], a.dominant[1], a.dominant[2]),
                     palette: a.palette.map(|[r, g, b]| Color32::from_rgb(r, g, b)),
@@ -1134,24 +1288,106 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Pochette arrondie (ou logo de repli) dans `rect`.
+    /// Vitesse d'un 33 tours, en radians par seconde.
+    /// Mipmaps : la pochette est réduite à ~35 px sur le vinyle, sans eux elle
+/// scintille et paraît pixelisée en tournant.
+const ART_TEXTURE: egui::TextureOptions = egui::TextureOptions {
+    mipmap_mode: Some(egui::TextureFilter::Linear),
+    ..egui::TextureOptions::LINEAR
+};
+
+const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
+
+    /// Fait tourner le vinyle : il démarre et s'arrête en douceur, comme une
+    /// platine, et ne coûte plus rien une fois à l'arrêt.
+    fn step_vinyl(&mut self, ctx: &egui::Context, dt: f32) {
+        let playing = self.now_playing().is_some_and(|(_, _, playing)| playing);
+        let target = if playing { Self::VINYL_SPEED } else { 0.0 };
+        self.vinyl_speed += (target - self.vinyl_speed) * (1.0 - (-dt * 2.2).exp());
+        if (self.vinyl_speed - target).abs() < 0.01 {
+            self.vinyl_speed = target;
+        }
+        self.vinyl_angle = (self.vinyl_angle + self.vinyl_speed * dt) % std::f32::consts::TAU;
+        if self.vinyl_speed > 0.0 {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Vinyle dans `rect` : la pochette sert d'étiquette et tourne avec le disque,
+    /// les sillons et le reflet de lumière restent fixes.
     fn draw_art(&self, ui: &egui::Ui, rect: Rect) {
+        use std::f32::consts::TAU;
         let p = ui.painter();
-        let r = CornerRadius::same(10);
-        match &self.art {
-            Some(art) => {
-                glow(p, rect.center(), rect.width() * 0.9, art.dominant, 0.5 + self.bass_energy);
-                egui::Image::new((art.texture.id(), rect.size())).corner_radius(r).paint_at(ui, rect);
-            }
-            None => {
-                p.rect_filled(rect, r, SURFACE);
-                for i in 0..5 {
-                    let h = rect.height() * 0.5 * [0.4, 0.7, 1.0, 0.6, 0.3][i];
-                    let x = rect.center().x + (i as f32 - 2.0) * rect.width() * 0.12;
-                    p.rect_filled(Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(rect.width() * 0.06, h)), CornerRadius::same(2), MUTED);
-                }
+        let c = rect.center();
+        let r = rect.width().min(rect.height()) / 2.0;
+        let label_r = r * 0.6;
+        if let Some(art) = &self.art {
+            glow(p, c, r * 1.8, art.dominant, 0.5 + self.bass_energy);
+        }
+
+        // Disque et sillons.
+        p.circle_filled(c, r, Color32::from_rgb(0x0f, 0x10, 0x12));
+        let grooves = (r * 0.28).clamp(5.0, 26.0) as usize;
+        for i in 0..grooves {
+            let t = i as f32 / grooves as f32;
+            let alpha = if i % 2 == 0 { 9 } else { 5 };
+            p.circle_stroke(c, lerp(label_r + 2.0, r - 2.0, t), Stroke::new(0.7, Color32::from_white_alpha(alpha)));
+        }
+        p.circle_stroke(c, r - 0.5, Stroke::new(1.0, Color32::from_white_alpha(14)));
+
+        // Reflet : deux lueurs opposées, fixes pendant que le disque tourne.
+        let segs = 96;
+        let mut sheen = egui::Mesh::default();
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * TAU;
+            let shine = ((a - 0.9).cos().abs()).powf(14.0);
+            let alpha = (shine * 30.0) as u8;
+            let dir = Vec2::new(a.cos(), a.sin());
+            sheen.colored_vertex(c + dir * (label_r + 1.0), Color32::from_white_alpha(alpha / 3));
+            sheen.colored_vertex(c + dir * (r - 1.0), Color32::from_white_alpha(alpha));
+            if k > 0 {
+                let i = (k as u32) * 2;
+                sheen.add_triangle(i - 2, i - 1, i);
+                sheen.add_triangle(i - 1, i + 1, i);
             }
         }
+        p.add(egui::Shape::mesh(sheen));
+
+        // Étiquette : la pochette, tournée de l'angle du disque.
+        match &self.art {
+            Some(art) => {
+                // Le maillage n'est pas anti-crénelé par egui : on ajoute un
+                // anneau d'un pixel qui passe en transparent sur le bord.
+                let feather = 1.0 / ui.ctx().pixels_per_point();
+                let mut label = egui::Mesh::with_texture(art.texture.id());
+                label.vertices.push(egui::epaint::Vertex { pos: c, uv: Pos2::new(0.5, 0.5), color: Color32::WHITE });
+                for k in 0..=segs {
+                    let a = k as f32 / segs as f32 * TAU;
+                    let dir = Vec2::new(a.cos(), a.sin());
+                    let uv_a = a - self.vinyl_angle;
+                    let uv = Pos2::new(0.5 + 0.5 * uv_a.cos(), 0.5 + 0.5 * uv_a.sin());
+                    label.vertices.push(egui::epaint::Vertex { pos: c + dir * (label_r - feather * 0.5), uv, color: Color32::WHITE });
+                    label.vertices.push(egui::epaint::Vertex { pos: c + dir * (label_r + feather * 0.5), uv, color: Color32::TRANSPARENT });
+                    if k > 0 {
+                        let (i0, o0, i1, o1) = (2 * k as u32 - 1, 2 * k as u32, 2 * k as u32 + 1, 2 * k as u32 + 2);
+                        label.add_triangle(0, i0, i1);
+                        label.add_triangle(i0, o0, i1);
+                        label.add_triangle(i1, o0, o1);
+                    }
+                }
+                p.add(egui::Shape::mesh(label));
+            }
+            None => {
+                // Pas de pochette : étiquette à la couleur d'accent, avec un repère
+                // pour voir le disque tourner.
+                p.circle_filled(c, label_r, mix(accent_deep(), SURFACE, 0.35));
+                let mark = Vec2::new(self.vinyl_angle.cos(), self.vinyl_angle.sin());
+                p.line_segment([c + mark * label_r * 0.35, c + mark * label_r * 0.8], Stroke::new((r * 0.05).max(1.5), accent()));
+            }
+        }
+        p.circle_stroke(c, label_r + 0.3, Stroke::new(1.0, Color32::from_black_alpha(90)));
+        // Trou central.
+        p.circle_filled(c, (r * 0.045).max(1.8), Color32::from_rgb(0x0b, 0x0b, 0x0d));
     }
 
     // --- Mode complet ------------------------------------------------------------
@@ -1323,7 +1559,7 @@ impl<'a> RadioApp<'a> {
                     self.pending_seek = Some((target, self.time));
                 }
                 let times = format!("{} / {}", format_time(self.seek_preview.unwrap_or(position)), format_time(duration));
-                mono(ui.painter(), Pos2::new(block.right(), block.top() + 81.0), Align2::RIGHT_CENTER, &times, 10.5, MUTED);
+                lcd(ui.painter(), Pos2::new(block.right(), block.top() + 81.0), Align2::RIGHT_CENTER, &times, 10.5, MUTED);
             }
 
             let mut controls = ui.new_child(
@@ -1362,7 +1598,7 @@ impl<'a> RadioApp<'a> {
         let match_label = if matched { format!("Match volume  {:+.1} dB", self.match_db) } else { "Match volume".to_string() };
         text(p, Pos2::new(inner.left() + 48.0, row_y), Align2::LEFT_CENTER, &match_label, 12.0, if matched { TEXT } else { MUTED });
         let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
-        mono(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, MUTED);
+        lcd(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, MUTED);
 
         // Niveaux de sortie L / R.
         for (i, ch) in ["L", "R"].iter().enumerate() {
@@ -1371,7 +1607,7 @@ impl<'a> RadioApp<'a> {
             let bar = Rect::from_min_size(Pos2::new(inner.left() + 16.0, y - 3.0), Vec2::new(left_w - 70.0, 6.0));
             level_meter(p, bar, self.out_db[i], 48.0);
             let v = if self.out_db[i] <= -59.0 { "−∞".to_string() } else { format!("{:.1}", self.out_db[i]) };
-            mono(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, MUTED);
+            lcd(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, MUTED);
         }
 
         // Analyseur de spectre, avec halo teinté par la pochette.
@@ -1411,7 +1647,7 @@ impl<'a> RadioApp<'a> {
         );
         let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
         let current = self.core.settings.matching_preset();
-        if let Some(i) = segmented(&mut corner, Id::NULL.with("preset"), Vec2::new(preset_w, 30.0), &names, current) {
+        if let Some(i) = fm_dial(&mut corner, Id::NULL.with("preset"), Vec2::new(preset_w, 30.0), &names, current) {
             let s = self.core.settings.with_preset(&PRESETS[i]);
             self.core.set_settings(s);
         }
@@ -1492,7 +1728,7 @@ impl<'a> RadioApp<'a> {
             let bar = Rect::from_min_size(Pos2::new(x + 92.0, y - 3.0), Vec2::new(col_w - 92.0 - 62.0, 6.0));
             hbar(p, bar, self.gr_db[i] / 12.0, color);
             let value = if self.gr_db[i] < 0.05 { "0.0 dB".to_string() } else { format!("−{:.1} dB", self.gr_db[i]) };
-            mono(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &value, 11.0, MUTED);
+            lcd(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &value, 11.0, MUTED);
         }
     }
 
@@ -1723,6 +1959,8 @@ impl eframe::App for RadioApp<'_> {
         self.handle_platform_events(&ctx);
         self.apply_window_mode(&ctx);
         self.step_width_anim(&ctx);
+        let frame_dt = ctx.input(|i| i.stable_dt).min(0.1);
+        self.step_vinyl(&ctx, frame_dt);
         let playing = self.demo || self.core.media.with(|np| np.is_some_and(|n| n.playing));
         self.thumbbar.update(frame, playing);
         if let Some(cmd) = platform::take_thumb_click() {
