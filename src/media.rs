@@ -281,7 +281,8 @@ mod backend {
     }
 
     /// Le lecteur à suivre : Spotify s'il se nomme ainsi, sinon celui qui joue,
-    /// sinon le dernier suivi, sinon celui que Windows désigne comme actuel.
+    /// sinon le dernier suivi (même d'un lancement à l'autre). Le lecteur
+    /// « actuel » de Windows ne sert qu'au tout premier lancement.
     /// L'app de bureau Spotify n'a pas toujours un identifiant lisible, et le
     /// lecteur « actuel » de Windows peut être une vidéo en pause dans le
     /// navigateur.
@@ -299,10 +300,17 @@ mod backend {
         if let Some(s) = playing_now.iter().find(|s| id(s) == last_id).or(playing_now.first()) {
             return Some((*s).clone());
         }
-        if let Some(s) = sessions.iter().find(|s| !last_id.is_empty() && id(s) == last_id) {
-            return Some(s.clone());
+        if last_id.is_empty() {
+            return manager.GetCurrentSession().ok();
         }
-        manager.GetCurrentSession().ok()
+        // Le dernier lecteur suivi (en pause), sinon rien : pas une vidéo en pause
+        // dans le navigateur quand on ferme Spotify.
+        sessions.iter().find(|s| id(s) == last_id).cloned()
+    }
+
+    /// Dernier lecteur suivi, gardé d'un lancement à l'autre.
+    fn remembered_path() -> Option<std::path::PathBuf> {
+        crate::config::dir().map(|d| d.join("media_player.txt"))
     }
 
     /// Liste des lecteurs connus de Windows (pour le journal).
@@ -385,8 +393,12 @@ mod backend {
         };
         let mut last_app = String::new();
         let mut last_seen = String::new();
+        let mut remembered = remembered_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         loop {
-            let session = pick_session(&manager, &last_app);
+            let session = pick_session(&manager, &remembered);
             let app = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string_lossy()).unwrap_or_default();
             if app != last_app {
                 crate::crashlog::log(&format!(
@@ -394,6 +406,12 @@ mod backend {
                     if app.is_empty() { "none" } else { &app },
                     describe_sessions(&manager)
                 ));
+                if !app.is_empty() && app != remembered {
+                    remembered = app.clone();
+                    if let Some(p) = remembered_path() {
+                        let _ = std::fs::write(p, &remembered);
+                    }
+                }
                 last_app = app;
             }
             let (raw, thumb) = match session.as_ref().and_then(read) {

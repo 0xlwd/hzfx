@@ -221,8 +221,13 @@ impl Core {
     /// Arrête le moteur si un périphérique a disparu, et prévoit une reconnexion.
     pub fn check_engine(&mut self) {
         if self.engine.as_ref().is_some_and(|e| e.failed.load(Ordering::Relaxed)) {
+            // En capture directe, la raison est presque toujours Spotify fermé.
+            self.status = if self.direct {
+                "Spotify was closed. Waiting for it to come back…".into()
+            } else {
+                "Device lost, reconnecting…".into()
+            };
             self.engine = None;
-            self.status = "Device lost, reconnecting…".into();
             self.reconnect_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }

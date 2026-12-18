@@ -243,15 +243,37 @@ fn capture_loop(
     let gain = 1.0 / quiet;
     let mut buf: Vec<f32> = Vec::with_capacity(RATE as usize);
     let mut first_packet_logged = false;
+    let mut last_data = Instant::now();
+    let mut silence_since: Option<Instant> = None;
+    let mut silence_sent = 0u64;
     while !stop.load(Ordering::Relaxed) {
         if shared.gone.load(Ordering::Relaxed) {
             unsafe { client.Stop() }.ok();
             return Err("Spotify was closed. Waiting for it to come back…".into());
         }
         // SAFETY : attente bornée sur notre propre événement.
-        if unsafe { WaitForSingleObject(event, 100) } != WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(event, 20) } != WAIT_OBJECT_0 {
+            // Spotify en pause ou fermé : Windows n'envoie plus rien du tout. Comme
+            // un câble virtuel, on envoie alors du silence en temps réel, sinon la
+            // sortie se vide (une coupure comptée toutes les 10 ms). Seulement
+            // après 50 ms sans rien : un paquet un peu en retard ne doit pas faire
+            // insérer un blanc en pleine musique.
+            if last_data.elapsed() >= Duration::from_millis(50) {
+                let since = *silence_since.get_or_insert_with(Instant::now);
+                let due = (since.elapsed().as_secs_f64() * RATE as f64) as u64;
+                let frames = due.saturating_sub(silence_sent).min(RATE as u64 / 10);
+                if frames > 0 {
+                    silence_sent += frames;
+                    buf.clear();
+                    buf.resize(frames as usize * 2, 0.0);
+                    on_audio(&buf);
+                }
+            }
             continue;
         }
+        last_data = Instant::now();
+        silence_since = None;
+        silence_sent = 0;
         loop {
             let frames_ready = unsafe { capture.GetNextPacketSize() }.map_err(|e| format!("Capture: {e}"))?;
             if frames_ready == 0 {
