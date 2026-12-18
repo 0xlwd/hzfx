@@ -250,7 +250,7 @@ mod backend {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use windows::core::Interface;
-    use windows::Foundation::{AsyncStatus, IAsyncInfo};
+    use windows_future::{AsyncStatus, IAsyncInfo};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,

@@ -2258,6 +2258,7 @@ dependencies = [
  "window-vibrancy",
  "windows",
  "windows-core",
+ "windows-future",
  "windows-sys 0.101.0",
  "winreg",
  "winresource",
