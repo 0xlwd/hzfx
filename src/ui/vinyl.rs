@@ -108,9 +108,9 @@ mod tests {
     #[test]
     fn corners_are_transparent_and_center_is_opaque() {
         let (body, shine) = images(64);
-        assert_eq!(body.pixels[0].a(), 0);
-        assert_eq!(shine.pixels[0].a(), 0);
-        assert_eq!(body.pixels[32 * 64 + 20].a(), 255);
+        assert_eq!(body.pixels()[0].a(), 0);
+        assert_eq!(shine.pixels()[0].a(), 0);
+        assert_eq!(body.pixels()[32 * 64 + 20].a(), 255);
     }
 
     #[test]
@@ -118,7 +118,7 @@ mod tests {
         let (_, shine) = images(256);
         let at = |a: f32| {
             let (x, y) = (128.0 + 100.0 * a.cos(), 128.0 + 100.0 * a.sin());
-            shine.pixels[y as usize * 256 + x as usize].r()
+            shine.pixels()[y as usize * 256 + x as usize].r()
         };
         assert!(at(LIGHT) > 3 * at(LIGHT + std::f32::consts::FRAC_PI_2));
     }
