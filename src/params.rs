@@ -5,6 +5,20 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 pub use crate::dsp::character::{CrossfeedMode, Station};
 use std::sync::{Mutex, MutexGuard};
 
+/// Volume réglé dans l'app capturée (curseur de Spotify), de 0 à 1.
+/// La capture directe l'annule à l'entrée et le traitement le réapplique tout
+/// à la fin : l'auto volume voit le vrai niveau du morceau, et le curseur de
+/// Spotify reste un simple bouton de volume. 1 hors capture directe.
+static APP_VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+pub fn set_app_volume(v: f32) {
+    APP_VOLUME.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+pub fn app_volume() -> f32 {
+    f32::from_bits(APP_VOLUME.load(Ordering::Relaxed))
+}
+
 /// Un f32 atomique (stocké sous forme de bits dans un AtomicU32).
 pub struct AtomicF32(AtomicU32);
 

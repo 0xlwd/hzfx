@@ -231,6 +231,8 @@ pub struct RadioChain {
     headphone: FilterBank,
     station: character::StationFilter,
     crossfeed: character::Crossfeed,
+    /// Volume de l'app capturée, réappliqué en sortie (lissé).
+    app_gain: f32,
     dry_meter: LoudnessMeter,
     wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
@@ -285,6 +287,7 @@ impl RadioChain {
             headphone: FilterBank::new(sr),
             station: character::StationFilter::new(sr),
             crossfeed: character::Crossfeed::new(sr),
+            app_gain: 1.0,
             dry_meter: LoudnessMeter::new(sr),
             wet_meter: LoudnessMeter::new(sr),
             out_meter: LoudnessMeter::new(sr),
@@ -390,6 +393,7 @@ impl RadioChain {
         self.update_loudness(params);
         let station = params.station();
         let crossfeed = params.crossfeed();
+        let target_app = crate::params::app_volume();
         let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
         let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
@@ -469,6 +473,9 @@ impl RadioChain {
             // compris), puis sécurité.
             let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed);
             let (out_l, out_r) = self.headphone.process(out_l, out_r);
+            // Curseur de volume de l'app capturée (voir params::app_volume).
+            self.app_gain = target_app + self.match_coeff * (self.app_gain - target_app);
+            let (out_l, out_r) = (out_l * self.app_gain, out_r * self.app_gain);
             let (out_l, out_r) = (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0));
             self.out_meter.process(out_l, out_r);
             frame[0] = out_l;
