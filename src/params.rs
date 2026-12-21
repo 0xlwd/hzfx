@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
-pub use crate::dsp::character::Station;
+pub use crate::dsp::character::{CrossfeedMode, Station};
 use std::sync::{Mutex, MutexGuard};
 
 /// Un f32 atomique (stocké sous forme de bits dans un AtomicU32).
@@ -144,7 +144,7 @@ pub struct Settings {
     /// Type de station imité (FM, AM, vieux poste).
     pub station: Station,
     /// Crossfeed pour le casque.
-    pub crossfeed: bool,
+    pub crossfeed: CrossfeedMode,
     /// Preset Night automatique la nuit, entre ces deux heures (0 à 23).
     pub night_auto: bool,
     pub night_start: u8,
@@ -276,7 +276,7 @@ impl Default for Settings {
             match_loudness: false,
             loudness: false,
             station: Station::Fm,
-            crossfeed: false,
+            crossfeed: CrossfeedMode::Off,
             night_auto: false,
             night_start: 23,
             night_end: 7,
@@ -302,7 +302,7 @@ pub struct Params {
     pub match_loudness: AtomicBool,
     pub loudness: AtomicBool,
     pub station: AtomicU8,
-    pub crossfeed: AtomicBool,
+    pub crossfeed: AtomicU8,
     /// Volume du système (dB, 0 = maximum), lu en tâche de fond sur Windows.
     pub system_volume_db: AtomicF32,
     pub user_eq: SharedFilters,
@@ -327,7 +327,7 @@ impl Params {
             match_loudness: AtomicBool::new(false),
             loudness: AtomicBool::new(false),
             station: AtomicU8::new(0),
-            crossfeed: AtomicBool::new(false),
+            crossfeed: AtomicU8::new(0),
             system_volume_db: AtomicF32::default(),
             user_eq: SharedFilters::new(FilterSet::default_user_eq()),
             headphone: SharedFilters::new(FilterSet::default()),
@@ -352,7 +352,11 @@ impl Params {
         self.match_loudness.store(s.match_loudness, Ordering::Relaxed);
         self.loudness.store(s.loudness, Ordering::Relaxed);
         self.station.store(s.station.index() as u8, Ordering::Relaxed);
-        self.crossfeed.store(s.crossfeed, Ordering::Relaxed);
+        self.crossfeed.store(s.crossfeed.index(), Ordering::Relaxed);
+    }
+
+    pub fn crossfeed(&self) -> CrossfeedMode {
+        CrossfeedMode::from_index(self.crossfeed.load(Ordering::Relaxed))
     }
 
     pub fn station(&self) -> Station {

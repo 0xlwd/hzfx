@@ -5,7 +5,7 @@ use super::*;
 use crate::dsp::filters::response_db;
 use crate::lyrics::{LyricLine, Lyrics};
 use crate::media::LyricsState;
-use crate::params::FilterSet;
+use crate::params::{CrossfeedMode, FilterSet};
 
 pub(super) const TABS: [&str; 6] = ["EQ", "Phones", "Presets", "Lyrics", "Test", "Settings"];
 
@@ -174,17 +174,22 @@ impl RadioApp<'_> {
         }
         ui.add_space(10.0);
         section_title(ui, "Crossfeed");
-        ui.horizontal(|ui| {
+        let labels = CrossfeedMode::ALL.map(|m| m.label());
+        let current = self.core.settings.crossfeed;
+        let w = ui.available_width().min(360.0);
+        if let Some(i) = segmented(ui, Id::NULL.with("crossfeed"), Vec2::new(w, 32.0), &labels, Some(current.index() as usize)) {
             let mut s = self.core.settings;
-            if toggle(ui, "crossfeed", &mut s.crossfeed) {
-                self.core.set_settings(s);
-            }
-            ui.label(egui::RichText::new("Crossfeed").color(TEXT));
-        });
+            s.crossfeed = CrossfeedMode::from_index(i as u8);
+            self.core.set_settings(s);
+        }
         note(
             ui,
-            "Each ear also gets a little of the other channel, like with speakers. Less tiring on long \
-             sessions and on old, very wide stereo mixes.",
+            match current {
+                CrossfeedMode::Off => "Each ear only hears its own channel: very wide stereo, sound inside your head.",
+                CrossfeedMode::Light => "A little of the other channel in the bass. Subtle, keeps the stereo wide.",
+                CrossfeedMode::Natural => "Each ear gets some of the other channel, like with speakers. Less tiring on long sessions and on old, very wide mixes.",
+                CrossfeedMode::Speakers => "Like two speakers in front of you: more of the other channel, the small delay between ears and a hint of room. The sound moves out of your head.",
+            },
         );
     }
 

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::params::{CustomPreset, EqBand, FilterKind, FilterSet, Settings, Station, Tone};
+use crate::params::{CrossfeedMode, CustomPreset, EqBand, FilterKind, FilterSet, Settings, Station, Tone};
 
 /// Réglages mémorisés pour une sortie audio (casque, enceintes…).
 #[derive(Clone, Debug, PartialEq)]
@@ -16,7 +16,7 @@ pub struct OutputProfile {
     pub headphone: FilterSet,
     pub headphone_source: Option<String>,
     /// Le crossfeed n'a de sens qu'au casque : il suit la sortie.
-    pub crossfeed: bool,
+    pub crossfeed: CrossfeedMode,
 }
 
 impl OutputProfile {
@@ -31,7 +31,7 @@ impl OutputProfile {
             self.headphone.preamp_db,
             bands_to_string(&self.headphone.bands),
             self.headphone_source.as_deref().unwrap_or(""),
-            self.crossfeed,
+            self.crossfeed.index(),
         )
     }
 
@@ -39,8 +39,8 @@ impl OutputProfile {
         let f: Vec<&str> = value.split('|').collect();
         // Le 9e champ (crossfeed) n'existe pas dans les anciens fichiers.
         let (fields, crossfeed) = match f.len() {
-            8 => (&f[..], false),
-            9 => (&f[..8], f[8].trim() == "true"),
+            8 => (&f[..], CrossfeedMode::Off),
+            9 => (&f[..8], CrossfeedMode::parse(f[8])),
             _ => return None,
         };
         let [output, tone, ueq_on, ueq, hp_on, hp_pre, hp, src] = fields[..] else { return None };
@@ -86,6 +86,8 @@ pub struct Config {
     pub profiles: Vec<OutputProfile>,
     /// Réglages à remettre à la fin de la nuit (preset Night automatique).
     pub night_restore: Option<Tone>,
+    /// Derniers réglages perso (station « Custom » du cadran).
+    pub custom_tone: Option<Tone>,
     /// Capture directe d'une app de musique au lieu du câble virtuel.
     pub direct_capture: bool,
     /// App capturée (identifiant, « spotify » par défaut).
@@ -103,6 +105,7 @@ impl Default for Config {
             headphone: FilterSet::default(),
             headphone_source: None,
             night_restore: None,
+            custom_tone: None,
             direct_capture: false,
             direct_app: "spotify".into(),
             custom_presets: Vec::new(),
@@ -220,11 +223,12 @@ impl Config {
                 "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
                 "loudness" => s.loudness = flag().unwrap_or(s.loudness),
                 "station" => s.station = Station::from_index(value.parse().unwrap_or(0)),
-                "crossfeed" => s.crossfeed = flag().unwrap_or(false),
+                "crossfeed" => s.crossfeed = CrossfeedMode::parse(value),
                 "night_auto" => s.night_auto = flag().unwrap_or(false),
                 "night_start" => s.night_start = value.parse::<u8>().unwrap_or(s.night_start).min(23),
                 "night_end" => s.night_end = value.parse::<u8>().unwrap_or(s.night_end).min(23),
                 "night_restore" => c.night_restore = Tone::from_csv(value),
+                "custom_tone" => c.custom_tone = Tone::from_csv(value),
                 "direct_capture" => c.direct_capture = flag().unwrap_or(false),
                 "direct_app" if !value.is_empty() => c.direct_app = value.to_string(),
                 "user_eq_enabled" => c.user_eq.enabled = flag().unwrap_or(true),
@@ -272,15 +276,16 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ndirect_capture = {}\ndirect_app = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ncustom_tone = {}\ndirect_capture = {}\ndirect_app = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
             s.loudness,
             s.station.index(),
-            s.crossfeed,
+            s.crossfeed.index(),
             s.night_auto,
             s.night_start,
             s.night_end,
             self.night_restore.map(|t| t.to_csv()).unwrap_or_default(),
+            self.custom_tone.map(|t| t.to_csv()).unwrap_or_default(),
             self.direct_capture,
             self.direct_app,
             self.translucent,
@@ -329,13 +334,14 @@ mod tests {
             user_eq: c.user_eq.clone(),
             headphone: c.headphone.clone(),
             headphone_source: c.headphone_source.clone(),
-            crossfeed: true,
+            crossfeed: CrossfeedMode::Speakers,
         });
         c.settings.station = Station::Old;
-        c.settings.crossfeed = true;
+        c.settings.crossfeed = CrossfeedMode::Light;
         c.settings.night_auto = true;
         c.settings.night_start = 22;
         c.night_restore = Some(c.settings.tone());
+        c.custom_tone = Some(c.settings.tone());
         c.direct_capture = true;
         c.direct_app = "deezer".into();
         assert_eq!(Config::parse(&c.serialize()), c);

@@ -389,7 +389,7 @@ impl RadioChain {
         };
         self.update_loudness(params);
         let station = params.station();
-        let crossfeed_on = params.crossfeed.load(Ordering::Relaxed);
+        let crossfeed = params.crossfeed();
         let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
         let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
@@ -467,7 +467,7 @@ impl RadioChain {
             let out_r = dry_r + self.mix * (r - dry_r);
             // Crossfeed et correction casque sur tout ce qui sort (original
             // compris), puis sécurité.
-            let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed_on);
+            let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed);
             let (out_l, out_r) = self.headphone.process(out_l, out_r);
             let (out_l, out_r) = (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0));
             self.out_meter.process(out_l, out_r);

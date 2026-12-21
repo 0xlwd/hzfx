@@ -60,6 +60,8 @@ pub struct Core {
     /// Preset Night automatique : réglages à remettre le matin, état actuel
     /// (None = pas encore décidé depuis le lancement) et dernière vérification.
     night_restore: Option<Tone>,
+    /// Derniers réglages perso, pour la station « Custom » du cadran.
+    pub custom_tone: Option<Tone>,
     night_active: Option<bool>,
     night_check: Option<Instant>,
     /// Capture directe d'une app de musique au lieu du câble virtuel (Windows).
@@ -111,6 +113,7 @@ impl Core {
             panel_tab: 0,
             visualizer: false,
             night_restore: saved.night_restore,
+            custom_tone: saved.custom_tone,
             night_active: None,
             night_check: None,
             direct: cfg!(windows) && saved.direct_capture,
@@ -435,6 +438,9 @@ impl Core {
             return;
         }
         self.settings = s;
+        if s.matching_preset().is_none() {
+            self.custom_tone = Some(s.tone());
+        }
         self.params.apply(&s);
         if let Some(p) = &self.platform {
             p.set_radio_checked(s.radio_on);
@@ -534,6 +540,7 @@ impl Core {
             per_output: self.per_output,
             profiles: self.profiles.clone(),
             night_restore: self.night_restore,
+            custom_tone: self.custom_tone,
             direct_capture: self.direct,
             direct_app: self.direct_app.clone(),
         }

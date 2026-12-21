@@ -68,7 +68,7 @@ In the side panel:
 
 **Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 
-Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). They sit on an **FM dial**: click a station or drag the needle, it snaps to the nearest one. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
+Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). They sit on an **FM dial**: click a station or drag the needle, it snaps to the nearest one. Turning a knob moves the needle to **Custom**, the last station: your own settings stay there, so you can try a preset and come back to them. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
 
 Three stations, next to the title of the Processing card:
 
@@ -78,7 +78,14 @@ Three stations, next to the title of the Processing card:
 | **AM** | Mono, 120 Hz to 4.5 kHz |
 | **Vintage** | Mono, 300 Hz to 3 kHz, mids forward, like a small tube radio |
 
-**Crossfeed** (in the Phones tab): each ear also gets a little of the other channel, filtered in the bass, like with speakers (bs2b method, 700 Hz / 4.5 dB). Less tiring on long sessions and on old, very wide stereo mixes. It's saved per output, so it can stay on for headphones and off for speakers.
+**Crossfeed** (in the Phones tab): each ear also gets some of the other channel, like with speakers. Four levels:
+
+- **Off**: plain headphone stereo.
+- **Light**: subtle (bs2b, 650 Hz / 9.5 dB).
+- **Natural**: the classic setting (bs2b, 700 Hz / 4.5 dB). Less tiring on long sessions and on old, very wide mixes.
+- **Speakers**: more of the other channel, the small delay between the ears (0.26 ms) and a few faint room echoes, so the sound moves out of your head.
+
+It's saved per output, so it can stay on for headphones and off for speakers.
 
 **Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
 

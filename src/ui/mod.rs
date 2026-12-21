@@ -165,7 +165,7 @@ fn mono(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: 
     p.text(pos, align, s, FontId::monospace(size), color);
 }
 
-/// Valeur façon afficheur à cristaux liquides (DSEG14) : les chiffres en
+/// Valeur façon afficheur à cristaux liquides (DSEG7, 7 segments) : les chiffres en
 /// segments, avec les segments éteints très pâles derrière, comme sur un
 /// autoradio. Les unités (dB, %, LUFS, « / ») restent en JetBrains Mono pour
 /// rester lisibles.
@@ -175,52 +175,96 @@ fn lcd(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: C
 
 /// Comme `lcd`, sur un fond plein (pour passer devant des graduations).
 fn lcd_on(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32, bg: Option<Color32>) {
-    let s = s.replace('\u{2212}', "-");
-    let is_lcd = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | ':');
-    // Découpe en morceaux « segments » / « texte ».
-    let mut runs: Vec<(bool, String)> = Vec::new();
-    for c in s.chars() {
-        let kind = is_lcd(c);
-        match runs.last_mut() {
-            Some((k, t)) if *k == kind || c == ' ' => t.push(c),
-            _ => runs.push((kind, c.to_string())),
-        }
+    enum Piece {
+        /// Chiffres en segments, avec leur « fantôme » (segments éteints).
+        Seg(std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>),
+        /// Point décimal : dessiné à la main, celui de la police est trop petit.
+        Dot,
+        Text(std::sync::Arc<egui::Galley>),
     }
-    let seg = FontId::new(size * 1.0, egui::FontFamily::Name("lcd".into()));
+    let s = s.replace('\u{2212}', "-");
+    let seg = FontId::new(size, egui::FontFamily::Name("lcd".into()));
     let txt = FontId::monospace(size * 0.82);
+    let dot_w = size * 0.3;
     let gap = size * 0.18;
-    let pieces: Vec<_> = runs
-        .iter()
-        .filter(|(_, t)| !t.trim().is_empty())
-        .map(|(k, t)| {
-            let t = t.trim().to_owned();
-            let font = if *k { seg.clone() } else { txt.clone() };
-            let ghost = k.then(|| {
-                let g: String = t.chars().map(|c| if matches!(c, '.' | ':') { c } else { '~' }).collect();
-                p.layout_no_wrap(g, seg.clone(), color.gamma_multiply(0.06))
-            });
-            let col = if *k { color } else { color.gamma_multiply(0.75) };
-            (p.layout_no_wrap(t, font, col), ghost)
-        })
-        .collect();
+
+    // Découpe : chiffres (et « - », « : ») / point / texte (unités, « + », « / »).
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut run = String::new();
+    let mut run_is_seg = true;
+    let flush = |run: &mut String, is_seg: bool, pieces: &mut Vec<Piece>| {
+        let t = run.trim();
+        if !t.is_empty() {
+            if is_seg {
+                let ghost: String = t.chars().map(|c| if c == ':' { c } else { '8' }).collect();
+                pieces.push(Piece::Seg(
+                    p.layout_no_wrap(t.to_owned(), seg.clone(), color),
+                    p.layout_no_wrap(ghost, seg.clone(), color.gamma_multiply(0.06)),
+                ));
+            } else {
+                pieces.push(Piece::Text(p.layout_no_wrap(t.to_owned(), txt.clone(), color.gamma_multiply(0.75))));
+            }
+        }
+        run.clear();
+    };
+    for c in s.chars() {
+        if c == '.' {
+            flush(&mut run, run_is_seg, &mut pieces);
+            pieces.push(Piece::Dot);
+            continue;
+        }
+        let is_seg = c.is_ascii_digit() || matches!(c, '-' | ':');
+        if c != ' ' && is_seg != run_is_seg {
+            flush(&mut run, run_is_seg, &mut pieces);
+            run_is_seg = is_seg;
+        }
+        run.push(c);
+    }
+    flush(&mut run, run_is_seg, &mut pieces);
     if pieces.is_empty() {
         return;
     }
-    let width: f32 = pieces.iter().map(|(g, _)| g.size().x).sum::<f32>() + gap * (pieces.len() - 1) as f32;
-    let height = pieces.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max);
+
+    // Un espace seulement entre texte et segments.
+    let is_text = |p: &Piece| matches!(p, Piece::Text(_));
+    let width_of = |p: &Piece| match p {
+        Piece::Seg(g, _) | Piece::Text(g) => g.size().x,
+        Piece::Dot => dot_w,
+    };
+    let spacing = |i: usize| if i > 0 && is_text(&pieces[i]) != is_text(&pieces[i - 1]) { gap } else { 0.0 };
+    let width: f32 = (0..pieces.len()).map(|i| width_of(&pieces[i]) + spacing(i)).sum();
+    let height = pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Seg(g, _) | Piece::Text(g) => g.size().y,
+            Piece::Dot => 0.0,
+        })
+        .fold(0.0, f32::max);
     let rect = align.anchor_size(pos, Vec2::new(width, height));
     if let Some(bg) = bg {
         p.rect_filled(rect.expand2(Vec2::new(3.0, 1.0)), CornerRadius::same(3), bg);
     }
+    // Bas des chiffres : la police n'a pas de jambage, ils touchent la ligne de base.
+    let digit_bottom = rect.center().y + size * 0.36;
     let mut x = rect.left();
-    for (galley, ghost) in pieces {
-        let w = galley.size().x;
-        let top = rect.center().y - galley.size().y / 2.0;
-        if let Some(ghost) = ghost {
-            p.galley(Pos2::new(x + w - ghost.size().x, top), ghost, Color32::PLACEHOLDER);
+    for (i, piece) in pieces.iter().enumerate() {
+        x += spacing(i);
+        match piece {
+            Piece::Seg(g, ghost) => {
+                let top = rect.center().y - g.size().y / 2.0;
+                p.galley(Pos2::new(x + g.size().x - ghost.size().x, top), ghost.clone(), Color32::PLACEHOLDER);
+                p.galley(Pos2::new(x, top), g.clone(), Color32::PLACEHOLDER);
+            }
+            Piece::Text(g) => {
+                p.galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g.clone(), Color32::PLACEHOLDER);
+            }
+            Piece::Dot => {
+                let d = (size * 0.16).max(1.5);
+                let c = Pos2::new(x + dot_w / 2.0, digit_bottom - d / 2.0);
+                p.rect_filled(Rect::from_center_size(c, Vec2::splat(d)), CornerRadius::ZERO, color);
+            }
         }
-        p.galley(Pos2::new(x, top), galley, Color32::PLACEHOLDER);
-        x += w + gap;
+        x += width_of(piece);
     }
 }
 
@@ -415,13 +459,15 @@ fn activated(r: &egui::Response) -> bool {
 /// Sélecteur à plusieurs positions avec curseur glissant.
 /// `selected` = None : aucun choix actif (le curseur s'efface).
 /// Fréquences des presets sur le cadran FM (MHz).
-const DIAL_STATIONS: [f32; 4] = [89.6, 94.8, 101.2, 106.4];
+const DIAL_STATIONS: [f32; 5] = [89.6, 93.8, 98.0, 102.2, 106.4];
 const DIAL_BAND: (f32, f32) = (87.5, 108.0);
 
 /// Cadran FM : une réglette de 87,5 à 108 MHz, une station par preset et une
 /// aiguille qui glisse de l'une à l'autre. Clic sur une station, ou glisser
 /// l'aiguille : elle se cale sur la station la plus proche.
-fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
+/// Cadran FM : une station par preset, plus « Custom » (les réglages perso),
+/// grisée tant qu'il n'y en a pas (`enabled`).
+fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], enabled: &[bool], selected: Option<usize>) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
     let p = ui.painter_at(rect);
@@ -431,7 +477,8 @@ fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Opt
     let x_of = |mhz: f32| lerp(scale.left(), scale.right(), (mhz - DIAL_BAND.0) / (DIAL_BAND.1 - DIAL_BAND.0));
     let mhz_of = |x: f32| lerp(DIAL_BAND.0, DIAL_BAND.1, ((x - scale.left()) / scale.width()).clamp(0.0, 1.0));
     let n = labels.len().min(DIAL_STATIONS.len());
-    let nearest = |x: f32| (0..n).min_by(|&a, &b| (x_of(DIAL_STATIONS[a]) - x).abs().total_cmp(&(x_of(DIAL_STATIONS[b]) - x).abs()));
+    let usable = |i: usize| enabled.get(i).copied().unwrap_or(true);
+    let nearest = |x: f32| (0..n).filter(|&i| usable(i)).min_by(|&a, &b| (x_of(DIAL_STATIONS[a]) - x).abs().total_cmp(&(x_of(DIAL_STATIONS[b]) - x).abs()));
 
     // Graduations : tous les 0,5 MHz, plus hautes tous les 2 MHz.
     let mut f = 88.0;
@@ -448,6 +495,8 @@ fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Opt
     for i in 0..n {
         let color = if selected == Some(i) {
             TEXT
+        } else if !usable(i) {
+            MUTED.gamma_multiply(0.4)
         } else if hovered == Some(i) {
             mix(MUTED, TEXT, 0.6)
         } else {
@@ -457,7 +506,7 @@ fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Opt
     }
 
     // Aiguille : suit le doigt pendant qu'on la fait glisser, sinon glisse vers la
-    // station choisie (et reste sur la dernière, estompée, en réglage perso).
+    // station choisie.
     let remembered: Option<usize> = ctx.data(|d| d.get_temp(id.with("last")));
     let last = selected.or(remembered).unwrap_or(0).min(n.saturating_sub(1));
     if let Some(i) = selected {
@@ -958,7 +1007,7 @@ pub struct RadioApp<'a> {
     demo: bool,
 }
 
-/// Space Grotesk for text, JetBrains Mono for small labels, DSEG14 (LCD
+/// Space Grotesk for text, JetBrains Mono for small labels, DSEG7 (LCD
 /// segments) for values. egui's own fonts stay behind as a fallback.
 fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
@@ -972,8 +1021,8 @@ fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(family).or_default().insert(0, name.into());
     }
     // Afficheur à cristaux liquides pour les valeurs (repli : JetBrains Mono).
-    fonts.font_data.insert("dseg14".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/DSEG14Classic-Regular.ttf"))));
-    fonts.families.insert(FontFamily::Name("lcd".into()), vec!["dseg14".into(), "jetbrains-mono".into()]);
+    fonts.font_data.insert("dseg7".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/DSEG7Classic-Bold.ttf"))));
+    fonts.families.insert(FontFamily::Name("lcd".into()), vec!["dseg7".into(), "jetbrains-mono".into()]);
     ctx.set_fonts(fonts);
 }
 
@@ -1642,14 +1691,20 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
                 .max_rect(Rect::from_min_size(Pos2::new(rect.right() - PAD - preset_w, rect.top() + 9.0), Vec2::new(preset_w, 30.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
-        let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
-        let current = self.core.settings.matching_preset();
-        if let Some(i) = fm_dial(&mut corner, Id::NULL.with("preset"), Vec2::new(preset_w, 30.0), &names, current) {
-            let s = self.core.settings.with_preset(&PRESETS[i]);
+        // Dernière station du cadran : les réglages perso. Toucher un bouton y
+        // amène l'aiguille ; cliquer dessus les retrouve après un preset.
+        let mut names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
+        names.push("Custom");
+        let mut enabled = vec![true; PRESETS.len()];
+        enabled.push(self.core.custom_tone.is_some());
+        let current = self.core.settings.matching_preset().unwrap_or(PRESETS.len());
+        if let Some(i) = fm_dial(&mut corner, Id::NULL.with("preset"), Vec2::new(preset_w, 30.0), &names, &enabled, Some(current)) {
+            let s = match (PRESETS.get(i), self.core.custom_tone) {
+                (Some(p), _) => self.core.settings.with_preset(p),
+                (None, Some(t)) => self.core.settings.with_tone(t),
+                (None, None) => self.core.settings,
+            };
             self.core.set_settings(s);
-        }
-        if current.is_none() {
-            text(ui.painter(), Pos2::new(rect.right() - PAD - preset_w - 8.0, rect.top() + 24.0), Align2::RIGHT_CENTER, "Custom", 11.0, MUTED);
         }
 
         // Type de station (FM, AM, vintage), juste après le titre de la carte.
@@ -1669,7 +1724,7 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
         // Deux rangées : 5 potards puis 4, centrés dans des colonnes égales.
         let area = Rect::from_min_max(rect.left_top() + Vec2::new(PAD, 52.0), rect.right_bottom() - Vec2::new(PAD, 8.0));
         let slot = area.width() / KNOBS_FIRST_ROW as f32;
-        let reference = self.core.settings.with_preset(&PRESETS[current.unwrap_or(DEFAULT_PRESET)]);
+        let reference = self.core.settings.with_preset(&PRESETS.get(current).unwrap_or(&PRESETS[DEFAULT_PRESET]));
         let mut s = self.core.settings;
         let mut changed = false;
         for (i, spec) in KNOBS.iter().enumerate() {
