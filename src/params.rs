@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 /// Spotify reste un simple bouton de volume. 1 hors capture directe.
 static APP_VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_app_volume(v: f32) {
     APP_VOLUME.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
