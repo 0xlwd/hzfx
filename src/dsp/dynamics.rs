@@ -26,12 +26,29 @@ pub fn time_coeff(sr: f32, ms: f32) -> f32 {
 ///
 /// Le niveau est mesuré après une pondération « K » (celle de la norme LUFS) :
 /// les graves comptent moins et le haut-médium un peu plus, comme pour l'oreille.
+///
+/// Deux garde-fous :
+/// - silence (pause, blanc entre deux morceaux) : tout est figé, mesure comprise.
+///   Sans ça, la moyenne retombait pendant la pause, et à la reprise la musique
+///   paraissait faible quelques secondes : le gain montait pour rien ;
+/// - baisse nette par rapport au niveau du morceau (fondu de fin, passage
+///   calme) : le gain ne monte pas. Sinon il remontait pendant les fondus et le
+///   morceau suivant démarrait trop fort.
 pub struct Agc {
     /// Filtres de pondération du détecteur, par canal : passe-haut 38 Hz + plateau +4 dB.
     weighting: [[Biquad; 2]; 2],
-    /// Moyenne glissante du carré du signal (~3 s).
+    /// Moyenne glissante du carré du signal (~3 s) : le niveau à corriger.
     mean_square: f32,
     ms_coeff: f32,
+    /// Moyenne courte (~400 ms), pour repérer vite les silences.
+    momentary: f32,
+    mom_coeff: f32,
+    /// Niveau habituel du morceau (dB), suivi lentement (~10 s).
+    program_db: Option<f32>,
+    /// Échantillons depuis la fin du dernier silence (reprise en cours).
+    since_silence: u32,
+    warmup: u32,
+    program_coeff: f32,
     gain_db: f32,
     up_coeff: f32,
     down_coeff: f32,
@@ -40,6 +57,8 @@ pub struct Agc {
     pub max_cut_db: f32,
     /// En dessous de ce niveau, on considère que c'est un silence : le gain est figé.
     pub gate_db: f32,
+    /// Écart sous le niveau habituel à partir duquel le gain ne monte plus.
+    pub hold_below_db: f32,
 }
 
 impl Agc {
@@ -52,6 +71,12 @@ impl Agc {
             weighting: [k; 2],
             mean_square: 0.0,
             ms_coeff: time_coeff(sr, 3_000.0),
+            momentary: 0.0,
+            mom_coeff: time_coeff(sr, 400.0),
+            program_db: None,
+            since_silence: 0,
+            warmup: (1.2 * sr) as u32,
+            program_coeff: time_coeff(sr, 10_000.0),
             gain_db: 0.0,
             // Monter doucement (5 s) évite de faire remonter les fins de morceau ;
             // baisser plus vite (1,5 s) évite qu'un morceau fort arrive trop fort.
@@ -61,6 +86,7 @@ impl Agc {
             max_boost_db: 10.0,
             max_cut_db: 10.0,
             gate_db: -50.0,
+            hold_below_db: 6.0,
         }
     }
 
@@ -76,15 +102,41 @@ impl Agc {
         let kr = wr[0].process(r);
         let kr = wr[1].process(kr);
         let x = 0.5 * (kl * kl + kr * kr);
-        self.mean_square = x + self.ms_coeff * (self.mean_square - x);
-        let level_db = 10.0 * self.mean_square.max(1e-12).log10();
+        self.momentary = x + self.mom_coeff * (self.momentary - x);
+        let to_db = |ms: f32| 10.0 * ms.max(1e-12).log10();
+        let silent = to_db(self.momentary) < self.gate_db;
 
+        if silent {
+            self.since_silence = 0;
+        } else {
+            self.since_silence = self.since_silence.saturating_add(1);
+        }
         let wanted = if !enabled {
             0.0
-        } else if level_db < self.gate_db {
+        } else if silent {
+            self.gain_db
+        } else if self.since_silence < self.warmup || self.program_db.is_none() {
+            // Reprise après un silence (ou tout premier son) : la moyenne repart
+            // du niveau du moment, le gain attend.
+            self.mean_square = self.momentary;
+            if self.since_silence + 1 >= self.warmup {
+                self.program_db = Some(self.program_db.unwrap_or(to_db(self.momentary)));
+            }
             self.gain_db
         } else {
-            (self.target_db - level_db).clamp(-self.max_cut_db, self.max_boost_db)
+            self.mean_square = x + self.ms_coeff * (self.mean_square - x);
+            let level_db = to_db(self.mean_square);
+            let program = self.program_db.unwrap_or(level_db);
+            self.program_db = Some(level_db + self.program_coeff * (program - level_db));
+            let wanted = (self.target_db - level_db).clamp(-self.max_cut_db, self.max_boost_db);
+            // Le son baisse en ce moment (fondu, fin de morceau) ou reste bien
+            // sous le niveau du morceau : on ne monte pas.
+            let falling = to_db(self.momentary) < level_db - 2.0;
+            if wanted > self.gain_db && (falling || level_db < program - self.hold_below_db) {
+                self.gain_db
+            } else {
+                wanted
+            }
         };
         let coeff = if wanted > self.gain_db {
             self.up_coeff
@@ -347,6 +399,56 @@ mod tests {
             .fold(0.0f32, f32::max);
         // Le filtrage peut dépasser légèrement le plafond ; le limiteur suit derrière.
         assert!(peak < 1.15, "crête {peak}");
+    }
+
+    /// Sinus à `db` dB RMS pendant `secs` secondes, gain de l'AGC à la fin.
+    fn agc_run(agc: &mut Agc, db: f32, secs: f32) -> f32 {
+        let amp = db_to_lin(db) * std::f32::consts::SQRT_2;
+        for i in 0..(48_000.0 * secs) as usize {
+            let x = amp * (i as f32 * 0.05).sin();
+            agc.process(x, x, true);
+        }
+        agc.gain_db()
+    }
+
+    #[test]
+    fn agc_does_not_rise_during_a_fade_out() {
+        let mut agc = Agc::new(48_000.0);
+        let before = agc_run(&mut agc, -20.0, 30.0);
+        // Fondu de 8 s : −20 dB → −50 dB.
+        let amp_at = |t: f32| db_to_lin(-20.0 - 30.0 * t / 8.0) * std::f32::consts::SQRT_2;
+        let mut highest = before;
+        for i in 0..48_000 * 8 {
+            let x = amp_at(i as f32 / 48_000.0) * (i as f32 * 0.05).sin();
+            agc.process(x, x, true);
+            highest = highest.max(agc.gain_db());
+        }
+        assert!(highest - before < 1.0, "avant {before} dB, jusqu'à {highest} dB");
+    }
+
+    #[test]
+    fn agc_holds_through_a_pause() {
+        let mut agc = Agc::new(48_000.0);
+        let before = agc_run(&mut agc, -20.0, 30.0);
+        agc_run(&mut agc, -120.0, 5.0);
+        // Reprise : le gain ne doit pas partir à la hausse.
+        let mut highest = before;
+        let amp = db_to_lin(-20.0) * std::f32::consts::SQRT_2;
+        for i in 0..48_000 * 5 {
+            let x = amp * (i as f32 * 0.05).sin();
+            agc.process(x, x, true);
+            highest = highest.max(agc.gain_db());
+        }
+        assert!(highest - before < 0.5, "avant {before} dB, jusqu'à {highest} dB");
+    }
+
+    #[test]
+    fn agc_still_corrects_a_quieter_next_track() {
+        let mut agc = Agc::new(48_000.0);
+        let loud = agc_run(&mut agc, -14.0, 30.0);
+        let quiet = agc_run(&mut agc, -26.0, 60.0);
+        // −18 voulu : −4 dB pour le premier, +8 dB pour le second.
+        assert!((loud + 4.0).abs() < 0.5 && (quiet - 8.0).abs() < 0.7, "{loud} puis {quiet}");
     }
 
     #[test]
