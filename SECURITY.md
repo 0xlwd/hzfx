@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the [latest release](https://github.com/0xlwd/hzfx/releases/tag/latest) gets fixes.
+Only the [latest release](https://github.com/0xlwd/hzfx/releases/latest) gets fixes.
 
 ## Report a vulnerability
 

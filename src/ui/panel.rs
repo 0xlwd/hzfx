@@ -497,14 +497,13 @@ impl RadioApp<'_> {
         let update_text = match self.core.updater.state() {
             UpdateState::Checking => "checking for updates…".to_string(),
             UpdateState::UpToDate => "up to date".to_string(),
-            UpdateState::Available { .. } => "update available".to_string(),
+            UpdateState::Available { version, .. } => format!("{version} is available"),
             UpdateState::Downloading => "downloading…".to_string(),
             UpdateState::Installed => "restarting…".to_string(),
             UpdateState::Unavailable(e) => format!("updates unavailable: {e}"),
             UpdateState::Failed(e) => format!("update failed: {e}"),
         };
-        let channel = if updater::CHANNEL == "latest" { String::new() } else { format!(" · {} build", updater::CHANNEL) };
-        note(ui, &format!("{}{channel} · {update_text}", updater::short_commit()));
+        note(ui, &format!("{} · {update_text}", updater::VERSION));
         if let Some(previous) = self.core.updater.previous().map(str::to_owned)
             && pill_button(ui, "Go back to the previous version", 250.0, false).on_hover_text(previous).clicked()
         {

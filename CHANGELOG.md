@@ -1,0 +1,16 @@
+# Changelog
+
+## 1.0.0 (2026-12-22)
+
+First numbered version. The app was called Radio FX before.
+
+- **Radio sound** for Spotify and other music apps: compression, EQ, bass and treble harmonics, limiter.
+- **Direct capture** on Windows: no virtual cable to install. Only the chosen music app is processed.
+- **Four presets** (Soft, Pop FM, Urban, Night), your own presets, and three stations: FM, AM and Vintage.
+- **Auto volume** that remembers the level of each song.
+- **Headphones**: crossfeed, and import of Equalizer APO corrections.
+- **Custom EQ**, and separate settings for each output.
+- **Current song** on a spinning vinyl, synced lyrics, fullscreen visualizer and compact mode.
+- **Updates** from the app, with a way back to the previous version.
+
+On Mac, the app needs BlackHole and has no auto-update: see the [README](https://github.com/0xlwd/hzfx#install-on-mac).

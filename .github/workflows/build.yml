@@ -1,4 +1,4 @@
-name: Build Windows
+name: Build
 
 on:
   push:
@@ -9,14 +9,15 @@ on:
 permissions:
   contents: write
 
-env:
-  # Release published here and followed by the app's updates: "latest" for main,
-  # "experimental" for the test branch (Spotify direct capture).
-  HZFX_CHANNEL: ${{ github.ref_name == 'main' && 'latest' || 'experimental' }}
-
+# Every push is built and tested. A release goes out only when the version in
+# Cargo.toml has none yet: to publish, change that number and add its section to
+# CHANGELOG.md.
 jobs:
   windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -24,53 +25,61 @@ jobs:
       - run: cargo test
       - run: cargo build --release
 
-      # The exe goes into a release rather than an artifact: release files
-      # don't count toward the Actions storage quota.
-      - name: Publish the release
-        if: github.event_name != 'pull_request'
+      - name: Is this a new version?
+        id: version
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git tag -f "$HZFX_CHANNEL"
-          git push -f origin "$HZFX_CHANNEL"
-          if [ "$HZFX_CHANNEL" = latest ]; then
-            title="HzFX (latest build)"
-          else
-            title="HzFX (experimental)"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version' | tr -d '\r')
+          publish=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && ! gh release view "v$version" >/dev/null 2>&1; then
+            publish=true
           fi
-          gh release view "$HZFX_CHANNEL" >/dev/null 2>&1 || \
-            gh release create "$HZFX_CHANNEL" --title "$title" --notes "Automatic build." --prerelease
-          # The same exe under two names: versions from when the app was called
-          # Radio FX look for "radio-fx.exe" to update.
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "version $version, publish: $publish"
+
+      - name: Publish the release
+        if: steps.version.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ./packaging/release-notes.sh "$VERSION" > notes.md
           cp target/release/hzfx.exe HzFX.exe
-          cp target/release/hzfx.exe radio-fx.exe
-          gh release upload "$HZFX_CHANNEL" HzFX.exe radio-fx.exe --clobber
-          # The commit in the notes lets the app know whether it is up to date.
-          gh release edit "$HZFX_CHANNEL" --title "$title" --notes "commit: $GITHUB_SHA"
-          # Test versions of the direct capture follow the "experimental"
-          # release: the main build goes there too, so they move to "latest"
-          # on their own at their next update.
-          if [ "$HZFX_CHANNEL" = latest ] && gh release view experimental >/dev/null 2>&1; then
-            gh release upload experimental HzFX.exe radio-fx.exe --clobber
-            gh release edit experimental --notes "commit: $GITHUB_SHA"
-          fi
+          git tag -f "v$VERSION"
+          git push -f origin "v$VERSION"
+          gh release create "v$VERSION" HzFX.exe --verify-tag --latest --title "HzFX $VERSION" --notes-file notes.md
+          # Builds from before 1.0 follow these two releases, and look for
+          # "radio-fx.exe" if they date from when the app was called Radio FX.
+          # Once nobody uses them anymore, delete the releases: this is skipped.
+          cp HzFX.exe radio-fx.exe
+          for old in latest experimental; do
+            if gh release view "$old" >/dev/null 2>&1; then
+              gh release upload "$old" HzFX.exe radio-fx.exe --clobber
+              gh release edit "$old" --title "Updates for builds before 1.0" --notes "commit: $GITHUB_SHA"
+            fi
+          done
 
   macos:
-    # After Windows: that job creates the "latest" release. No Mac build
-    # for the experimental branch (direct capture is Windows only).
+    # Only for releases (and pull requests, as a check). To try again when no Mac was
+    # available: "Re-run failed jobs", or run the workflow by hand.
     needs: windows
-    if: github.ref_name == 'main' || github.event_name == 'pull_request'
-    runs-on: macos-latest
+    if: needs.windows.outputs.publish == 'true' || github.event_name != 'push'
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name != 'pull_request' && format('v{0}', needs.windows.outputs.version) || '' }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
       - run: ./packaging/macos/bundle.sh
-      - name: Add the Mac app to the latest release
+      - name: Add the Mac app to the release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload latest target/HzFX-macos.zip --clobber
+        run: gh release upload "v${{ needs.windows.outputs.version }}" target/HzFX-macos.zip --clobber

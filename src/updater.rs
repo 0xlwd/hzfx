@@ -1,26 +1,25 @@
-//! Updates from the "latest" release of the GitHub repo.
+//! Updates from the releases of the GitHub repo.
 //!
-//! The CI writes the commit of the build in the release notes. The app compares it
-//! with its own; if they differ, it offers the update. To install it: download,
-//! rename the running exe (Windows allows it), copy the new one in its place, then
-//! restart.
+//! The app compares its version with the one of the latest release; if that one is
+//! newer, it offers the update. To install it: download, rename the running exe
+//! (Windows allows it), copy the new one in its place, then restart.
 //!
 //! No HTTP library: it uses `curl.exe`, which comes with Windows 10 and 11.
 //! The release must be public (a private repo answers "not found").
 
 use std::sync::{Arc, Mutex};
 
-/// Commit of this build (see build.rs).
-pub const COMMIT: &str = env!("HZFX_COMMIT");
-/// Release followed: "latest" (main branch) or "experimental".
-pub const CHANNEL: &str = env!("HZFX_CHANNEL");
+/// Version of this build, set in Cargo.toml.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Commit of this build (see build.rs), for the log.
+const COMMIT: &str = env!("HZFX_COMMIT");
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum UpdateState {
     Checking,
     UpToDate,
-    Available { url: String },
+    Available { version: String, url: String },
     Downloading,
     /// New exe in place: all that's left is to restart.
     Installed,
@@ -35,16 +34,32 @@ const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600
 
 pub struct Updater {
     state: Arc<Mutex<UpdateState>>,
-    /// Version kept during the last update (its commit).
+    /// Version kept during the last update (its commit if it dates from before 1.0).
     previous: Option<String>,
 }
 
 /// The version kept, if we can go back to it: not the one already running.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> {
-    let commit = saved.lines().next().unwrap_or("").trim();
-    let valid = commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit());
-    (valid && commit != current && exe_size >= MIN_EXE_BYTES).then(|| commit.to_string())
+    let id = saved.lines().next().unwrap_or("").trim();
+    let is_commit = id.len() >= 7 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let valid = is_commit || version_numbers(id).is_some();
+    (valid && id != current && exe_size >= MIN_EXE_BYTES)
+        .then(|| if is_commit { id[..7].to_string() } else { id.to_string() })
+}
+
+/// "1.2.3" or "v1.2.3" → (1, 2, 3).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn version_numbers(s: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = s.strip_prefix('v').unwrap_or(s).split('.').map(|n| n.parse().ok());
+    let numbers = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(numbers)
+}
+
+/// Should the release be offered to someone running `current`?
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_newer(release: &str, current: &str) -> bool {
+    matches!((version_numbers(release), version_numbers(current)), (Some(r), Some(c)) if r > c)
 }
 
 /// Below this, the exe is incomplete.
@@ -95,9 +110,9 @@ impl Updater {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Commit (short) of the previous version, if we can go back to it.
+    /// The previous version, if we can go back to it.
     pub fn previous(&self) -> Option<&str> {
-        self.previous.as_deref().map(|c| &c[..7])
+        self.previous.as_deref()
     }
 
     /// Puts the previous version back. The app then restarts, as after an
@@ -119,7 +134,7 @@ impl Updater {
 
     /// Downloads and installs the new version, in the background.
     pub fn install(&self) {
-        let UpdateState::Available { url } = self.state() else { return };
+        let UpdateState::Available { url, .. } = self.state() else { return };
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = UpdateState::Downloading;
         let s = self.state.clone();
         let _ = std::thread::Builder::new().name("update-install".into()).spawn(move || {
@@ -145,30 +160,31 @@ impl Updater {
     }
 }
 
-/// From the release JSON: (commit noted in the description, link to the exe).
+/// From the release JSON: (version, link to the exe).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_release(json: &str) -> Result<(String, String), &'static str> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "Unreadable response.")?;
-    let commit = v["body"]
+    let version = v["tag_name"]
         .as_str()
-        .and_then(|b| b.trim().strip_prefix("commit: "))
-        .ok_or("Release has no commit number.")?;
+        .filter(|t| version_numbers(t).is_some())
+        .map(|t| t.trim_start_matches('v'))
+        .ok_or("Release has no version number.")?;
     let url = v["assets"]
         .as_array()
         .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("HzFX.exe")))
         .and_then(|a| a["browser_download_url"].as_str())
         .ok_or("Release has no Windows exe.")?;
-    Ok((commit.trim().to_string(), url.to_string()))
+    Ok((version.to_string(), url.to_string()))
 }
 
 #[cfg(windows)]
 mod imp {
-    use super::{parse_release, usable_previous, UpdateState, COMMIT, MIN_EXE_BYTES};
+    use super::{is_newer, parse_release, usable_previous, UpdateState, MIN_EXE_BYTES, VERSION};
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Command;
 
-    const API: &str = concat!("https://api.github.com/repos/0xlwd/hzfx/releases/tags/", env!("HZFX_CHANNEL"));
+    const API: &str = "https://api.github.com/repos/0xlwd/hzfx/releases/latest";
     /// Keeps curl from opening a console.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -187,9 +203,6 @@ mod imp {
     }
 
     pub fn check() -> UpdateState {
-        if COMMIT == "dev" {
-            return UpdateState::Unavailable("Development build.".into());
-        }
         let json = match curl(&[API]) {
             Ok(body) => String::from_utf8_lossy(&body).into_owned(),
             Err(e) if e.contains("404") => {
@@ -198,8 +211,8 @@ mod imp {
             Err(e) => return UpdateState::Unavailable(e),
         };
         match parse_release(&json) {
-            Ok((remote, _)) if remote == COMMIT => UpdateState::UpToDate,
-            Ok((_, url)) => UpdateState::Available { url },
+            Ok((version, url)) if is_newer(&version, VERSION) => UpdateState::Available { version, url },
+            Ok(_) => UpdateState::UpToDate,
             Err(e) => UpdateState::Unavailable(e.into()),
         }
     }
@@ -247,7 +260,7 @@ mod imp {
         Ok(())
     }
 
-    /// (exe kept, file that notes its commit). A single version, replaced on every
+    /// (exe kept, file that notes its version). A single version, replaced on every
     /// update, in the settings folder.
     fn previous_paths() -> Option<(PathBuf, PathBuf)> {
         crate::config::dir().map(|d| (d.join("previous.exe"), d.join("previous.txt")))
@@ -258,12 +271,12 @@ mod imp {
         // The note last: without it, a copy cut halfway doesn't count.
         let _ = std::fs::remove_file(&note);
         std::fs::copy(exe, &copy)?;
-        std::fs::write(&note, COMMIT)
+        std::fs::write(&note, VERSION)
     }
 
     pub fn previous() -> Option<String> {
         let (copy, note) = previous_paths()?;
-        usable_previous(&std::fs::read_to_string(note).ok()?, std::fs::metadata(copy).ok()?.len(), COMMIT)
+        usable_previous(&std::fs::read_to_string(note).ok()?, std::fs::metadata(copy).ok()?.len(), VERSION)
     }
 
     pub fn go_back() -> Result<(), String> {
@@ -302,20 +315,38 @@ mod tests {
 
     #[test]
     fn goes_back_only_to_a_complete_and_different_version() {
-        let (a, b) = ("613993d0c93690e1506ddd1b0eb4da2c0d96407f", "3a529e54e6148523d9d70db88386b2a84a3858f4");
-        assert_eq!(usable_previous(&format!("{a}\n"), 8_600_000, b).as_deref(), Some(a));
-        assert_eq!(usable_previous(&format!("{a}\nRadioFX\n"), 8_600_000, b).as_deref(), Some(a));
-        assert_eq!(usable_previous(a, 8_600_000, a), None);
-        assert_eq!(usable_previous(a, 1_000, b), None);
-        assert_eq!(usable_previous("dev", 8_600_000, b), None);
+        assert_eq!(usable_previous("1.0.0\n", 8_600_000, "1.1.0").as_deref(), Some("1.0.0"));
+        assert_eq!(usable_previous("1.1.0", 8_600_000, "1.1.0"), None);
+        assert_eq!(usable_previous("1.0.0", 1_000, "1.1.0"), None);
+        assert_eq!(usable_previous("dev", 8_600_000, "1.0.0"), None);
+        // Before 1.0, versions were commits.
+        let commit = "613993d0c93690e1506ddd1b0eb4da2c0d96407f";
+        assert_eq!(usable_previous(commit, 8_600_000, "1.0.0").as_deref(), Some("613993d"));
+        assert_eq!(usable_previous(&format!("{commit}\nRadioFX\n"), 8_600_000, "1.0.0").as_deref(), Some("613993d"));
+    }
+
+    #[test]
+    fn only_offers_newer_versions() {
+        assert!(is_newer("1.0.1", "1.0.0"));
+        assert!(is_newer("1.10.0", "1.9.3"));
+        assert!(!is_newer("1.0.0", "1.0.0"));
+        assert!(!is_newer("1.0.0", "1.1.0"));
+        assert!(!is_newer("latest", "1.0.0"));
+        assert!(version_numbers(VERSION).is_some());
+    }
+
+    #[test]
+    fn this_version_has_its_release_notes() {
+        let heading = format!("## {VERSION} ");
+        assert!(include_str!("../CHANGELOG.md").lines().any(|l| l.starts_with(&heading)), "{heading}");
     }
 
     #[test]
     fn reads_release_json_and_picks_the_exe() {
-        let json = r#"{"tag_name":"latest","body":"commit: abc123","assets":[
+        let json = r#"{"tag_name":"v1.2.0","body":"notes","assets":[
             {"name":"HzFX-macos.zip","browser_download_url":"https://example.com/HzFX-macos.zip"},
             {"name":"HzFX.exe","browser_download_url":"https://example.com/HzFX.exe"}]}"#;
-        assert_eq!(parse_release(json), Ok(("abc123".into(), "https://example.com/HzFX.exe".into())));
-        assert!(parse_release(r#"{"body":"rien"}"#).is_err());
+        assert_eq!(parse_release(json), Ok(("1.2.0".into(), "https://example.com/HzFX.exe".into())));
+        assert!(parse_release(r#"{"tag_name":"latest"}"#).is_err());
     }
 }

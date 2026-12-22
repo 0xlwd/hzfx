@@ -13,7 +13,7 @@ Mac:      Spotify ──► BlackHole ──► HzFX ──► Headphones / spea
 
 ## Install on Windows
 
-1. Download `HzFX.exe` from the **latest** release and run it. Nothing else to install (Windows 10 version 2004 or newer).
+1. Download [HzFX.exe](https://github.com/0xlwd/hzfx/releases/latest/download/HzFX.exe) and run it. Nothing else to install (Windows 10 version 2004 or newer). The exe isn't signed, so Windows may show a warning: click **More info > Run anyway**.
 2. Play a song in Spotify. The input in **Settings** is **Spotify (direct)**.
 
 Other music apps work too: Deezer, Apple Music, iTunes, TIDAL, Amazon Music, Qobuz, YouTube Music (desktop app), Media Player, foobar2000, MusicBee, AIMP, Winamp and VLC. They show up in **Settings > Input** while they run (**Refresh the list** if needed). Only the chosen app goes through HzFX; everything else on the PC plays as usual. The title and artwork also come from that app only: a video in the browser shows **Nothing playing**. Some apps (Spotify) have an unreadable media ID, so HzFX recognizes it the first time the app plays while it's the only player.
@@ -26,7 +26,7 @@ Other music apps work too: Deezer, Apple Music, iTunes, TIDAL, Amazon Music, Qob
 
 1. Install **BlackHole 2ch** (free): `brew install blackhole-2ch`, or from [existential.audio/blackhole](https://existential.audio/blackhole/).
 2. In **System Settings > Sound > Output**, pick **BlackHole 2ch**. macOS can't route a single app, so all the Mac's sound goes through HzFX.
-3. Download `HzFX-macos.zip` from the release, unzip it and drag **HzFX** to Applications.
+3. Download [HzFX-macos.zip](https://github.com/0xlwd/hzfx/releases/latest/download/HzFX-macos.zip), unzip it and drag **HzFX** to Applications.
 4. The app isn't signed with an Apple developer account. On first launch, **right-click > Open**, or run `xattr -dr com.apple.quarantine "/Applications/HzFX.app"`.
 5. Allow **microphone** access (that's what macOS calls reading from BlackHole) and control of **Spotify** (for the current song).
 6. In the app's **Settings** tab, check that the output is your headphones or speakers.
@@ -35,7 +35,7 @@ Mac limits: the volume keys don't control BlackHole (set the volume in Spotify o
 
 ## Download
 
-Every push to `main` builds the app on GitHub Actions and updates the **latest** release (the repo's **Releases** tab): `HzFX.exe` for Windows, `HzFX-macos.zip` for Mac.
+Every version is in [Releases](https://github.com/0xlwd/hzfx/releases), and what changed is in the [changelog](CHANGELOG.md). GitHub Actions builds and tests every push to `main`; a release goes out when the version in `Cargo.toml` changes.
 
 To build it yourself:
 
@@ -113,7 +113,7 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray. If you rename or move the exe, open it once and Windows will find it again.
 - Settings are saved in `%APPDATA%\HzFX` (`~/.config/hzfx` on Mac). See [Files on your computer](#files-on-your-computer).
 - Running the exe while it's already running just reopens the window.
-- **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button. The version you had before is kept (about 9 MB in the settings folder), so you can go back to it from **Settings > Version**.
+- **Updates**: at startup and every 6 hours, the app looks for a newer release and shows an **Update** button. The version you had before is kept (about 9 MB in the settings folder), so you can go back to it from **Settings > Version**.
 
 ## Files on your computer
 
@@ -169,7 +169,7 @@ src/
     └── resampler.rs   Variable-ratio resampler (windowed sinc)
 build.rs           Exe icon and metadata, build commit
 assets/            Icons (regenerate with `cargo test export_icon -- --ignored`) and fonts
-packaging/macos/   Info.plist and .app build script
+packaging/         Mac app (Info.plist, build script) and release notes
 ```
 
 The only `unsafe` blocks are system calls in `platform.rs` (single instance, tray message loop, system volume, taskbar buttons, local time), `direct.rs` (process loopback capture, Spotify's mixer levels), `crashlog.rs` (crash filter) and `media.rs` (WinRT setup), each with a comment.

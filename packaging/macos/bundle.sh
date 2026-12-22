@@ -6,6 +6,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/hzfx "$APP/Contents/MacOS/hzfx"
 cp packaging/macos/Info.plist "$APP/Contents/Info.plist"
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 
 # Icon: every size macOS expects, made from the 1024 px version.
 ICONSET=target/AppIcon.iconset

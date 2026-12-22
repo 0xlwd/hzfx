@@ -1,4 +1,4 @@
-//! Build script: commit id (for updates) and, on Windows, the icon and file
+//! Build script: commit id (for the log) and, on Windows, the icon and file
 //! details embedded in the exe.
 
 use std::process::Command;
@@ -18,10 +18,6 @@ fn main() {
         .unwrap_or_else(|| "dev".into());
     println!("cargo:rustc-env=HZFX_COMMIT={commit}");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
-    // Release followed by updates: "latest" (main) or "experimental".
-    let channel = std::env::var("HZFX_CHANNEL").unwrap_or_else(|_| "latest".into());
-    println!("cargo:rustc-env=HZFX_CHANNEL={channel}");
-    println!("cargo:rerun-if-env-changed=HZFX_CHANNEL");
     println!("cargo:rerun-if-changed=assets/icon.ico");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

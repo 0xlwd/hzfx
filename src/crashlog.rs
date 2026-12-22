@@ -61,7 +61,7 @@ pub fn install() {
         default(info);
     }));
     forget_titles();
-    log(&format!("HzFX started ({} {} build)", crate::updater::short_commit(), crate::updater::CHANNEL));
+    log(&format!("HzFX {} started ({})", crate::updater::VERSION, crate::updater::short_commit()));
     #[cfg(windows)]
     native::install();
 }
