@@ -14,6 +14,7 @@ mod media;
 mod params;
 mod platform;
 mod state;
+mod tracks;
 mod ui;
 mod updater;
 
@@ -113,6 +114,7 @@ fn main() {
             None => {}
         }
     }
+    core.finish_track();
     core.save_now();
     crashlog::log("quit: settings saved");
     // Arrêter la capture directe remet le volume de Spotify… s'il est lancé.

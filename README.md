@@ -48,13 +48,13 @@ cargo build --release
 |---|---|
 | 30 Hz high-pass | Removes sub-bass that would make the compression pump |
 | EQ | Low shelf (110 Hz), low-mid dip (350 Hz), high shelf (6 kHz) |
-| Auto volume (AGC) | Slowly brings every song to the same level, measured like the ear hears it (K-weighting) |
+| Auto volume (AGC) | Slowly brings every song to the same level, measured like the ear hears it (K-weighting). With direct capture, the level of each song is remembered, so the next play starts right (kept on your PC, as fingerprints, not titles) |
 | Drive | Pushes the signal into the compression |
 | Bass+ | Adds bass harmonics, so you hear the bass even on small headphones |
 | Air | Exciter: adds harmonics in the highs |
 | 5-band compression | Splits at 120 Hz, 400 Hz, 2 kHz and 6 kHz, and compresses each band on its own |
 | Stereo width | Mid/side processing. Everything below 120 Hz goes mono |
-| Auto loudness | Optional (Windows). Adds bass and treble when the Windows volume is low |
+| Auto loudness | Optional (Windows). Adds bass and treble when the volume is low |
 | Soft clipper | Rounds off the remaining peaks, at twice the sample rate to avoid artifacts |
 | Look-ahead limiter | Sees peaks 2 ms ahead. Ceiling at −0.3 dBFS |
 | Volume | Lowers the processed sound, to compare with the original at the same level |
@@ -87,7 +87,7 @@ Three stations, next to the title of the Processing card:
 
 It's saved per output, so it can stay on for headphones and off for speakers.
 
-**Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
+**Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and the music app's own slider, and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
 
 Drag the knobs up and down. **Shift** gives fine control, and a **double-click** goes back to the preset value.
 
@@ -100,6 +100,7 @@ Drag the knobs up and down. **Shift** gives fine control, and a **double-click**
 - The artwork is the label of a **spinning vinyl**, which slows down and stops on pause.
 - The window background slowly takes the **colors of the artwork**.
 - Values (dB, %, LUFS, time) use an **LCD segment display** font, like a car radio.
+- Shortcuts in the window: **Space** plays or pauses, **←** and **→** change song, **O** switches between Original and Radio.
 - **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
 - The **Test** tab runs a **blind test**: 5 rounds where A and B are the original and the radio sound in random order, at matched volume.
 - Radio FX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
@@ -113,7 +114,7 @@ Drag the knobs up and down. **Shift** gives fine control, and a **double-click**
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
 - Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac).
 - Running the exe while it's already running just reopens the window.
-- **Updates**: at startup, the app compares its commit with the `latest` release and shows an **Update** button.
+- **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button.
 
 ## Known limits
 
@@ -141,6 +142,7 @@ src/
 ├── media.rs       Current song and controls (Windows media API, AppleScript on Mac)
 ├── lyrics.rs      Synced lyrics (LRCLIB)
 ├── apo.rs         Equalizer APO config import
+├── tracks.rs      Remembered level of each song
 ├── updater.rs     Updates from the GitHub release
 ├── icon.rs        App icon and playback glyphs drawn by code
 └── dsp/
@@ -149,7 +151,7 @@ src/
     ├── dynamics.rs    AGC, compressor, clipper, limiter
     ├── filters.rs     Filter banks (EQ, headphones), LUFS meter
     ├── character.rs   Stations (FM, AM, vintage) and crossfeed
-    └── resampler.rs   Variable-ratio resampler (Hermite)
+    └── resampler.rs   Variable-ratio resampler (windowed sinc)
 build.rs           Exe icon and metadata, build commit
 assets/            Icons (regenerate with `cargo test export_icon -- --ignored`) and fonts
 packaging/macos/   Info.plist and .app build script

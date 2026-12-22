@@ -292,8 +292,6 @@ struct Shared {
     done: AtomicBool,
     /// Crête brute depuis la dernière mise à jour de l'état (bits d'un f32 ≥ 0).
     peak_bits: AtomicU32,
-    /// Volume réglé dans l'app (son curseur), bits d'un f32 entre 0 et 1.
-    app_volume_bits: AtomicU32,
 }
 
 const NOT_LOWERED: u64 = u64::MAX;
@@ -307,7 +305,6 @@ impl Shared {
             gone: AtomicBool::new(false),
             done: AtomicBool::new(false),
             peak_bits: AtomicU32::new(0),
-            app_volume_bits: AtomicU32::new(1f32.to_bits()),
         }
     }
 
@@ -388,32 +385,23 @@ fn capture_loop(
             let block_peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
             shared.peak_bits.fetch_max(block_peak.to_bits(), Ordering::Relaxed);
             // Pour l'aperçu du morceau : l'app capturée joue vraiment.
-            if block_peak > 1e-6 {
+            // Seuil relatif à son curseur : à bas volume, elle joue quand même.
+            if block_peak > 1e-6 * crate::params::app_volume().max(0.001) {
                 crate::media::note_app_sound();
             }
             let since = shared.lowered_since_ms.load(Ordering::Relaxed);
             // Pendant les 150 ms qui suivent la baisse, du son d'avant est encore en
             // route : la compensation n'est pas encore active, rien à surveiller.
             let settled = since != NOT_LOWERED && shared.now_ms().saturating_sub(since) >= 150;
-            // Le curseur de volume de l'app est annulé ici et réappliqué en fin de
-            // traitement (params::app_volume).
-            let app_volume = f32::from_bits(shared.app_volume_bits.load(Ordering::Relaxed));
-            let undo = 1.0 / app_volume.max(0.01);
-            let scale = if block_peak > ceiling && settled {
+            if block_peak > ceiling && settled {
                 // Plus fort que possible une fois baissé : Spotify n'est plus baissé
                 // (nouvelle session, volume remonté…). Pas de compensation.
                 log(&format!("capture louder than expected ({:.0} dBFS): compensation off", 20.0 * block_peak.log10()));
                 shared.lowered_since_ms.store(NOT_LOWERED, Ordering::Relaxed);
                 shared.recheck.store(true, Ordering::Relaxed);
-                undo
             } else if settled {
-                gain * undo
-            } else {
-                undo
-            };
-            if scale != 1.0 {
                 for s in &mut buf {
-                    *s *= scale;
+                    *s *= gain;
                 }
             }
             on_audio(&buf);
@@ -483,7 +471,6 @@ fn watch_app(app: &'static MusicApp, root: u32, quiet: f32, shared: &Shared, sto
         // Curseur de volume de l'app (son volume principal, qu'on ne touche
         // pas quand on baisse par les canaux).
         let volume = if lowered == Lowered::Channels { app_slider(&sessions) } else { 1.0 };
-        shared.app_volume_bits.store(volume.to_bits(), Ordering::Relaxed);
         crate::params::set_app_volume(volume);
         std::thread::sleep(Duration::from_millis(20));
     }

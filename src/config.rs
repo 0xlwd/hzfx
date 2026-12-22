@@ -158,6 +158,14 @@ fn path() -> Option<PathBuf> {
     Some(dir()?.join("config.ini"))
 }
 
+/// Écrit dans un fichier à côté puis le met en place d'un coup : une coupure en
+/// pleine écriture ne laisse jamais un fichier de réglages vide ou à moitié écrit.
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
+}
+
 /// Dossier des réglages (et des journaux).
 pub fn dir() -> Option<PathBuf> {
     if cfg!(windows) {
@@ -184,7 +192,7 @@ impl Config {
         if let Some(dir) = p.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        fs::write(&p, self.serialize()).map_err(|e| e.to_string())
+        write_atomic(&p, &self.serialize()).map_err(|e| e.to_string())
     }
 
     /// Lecture tolérante : une ligne illisible garde la valeur par défaut.

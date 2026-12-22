@@ -35,6 +35,8 @@ const SURFACE: Color32 = Color32::from_rgb(0x1f, 0x22, 0x26);
 const TRACK: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
 const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
 const MUTED: Color32 = Color32::from_rgb(0x84, 0x8b, 0x95);
+/// Chiffres (LCD) : plus clairs que les libellés, ce sont eux qu'on lit.
+const VALUE: Color32 = Color32::from_rgb(0xc2, 0xc8, 0xd0);
 const ON_ACCENT: Color32 = Color32::from_rgb(0x12, 0x14, 0x10);
 const WARM: Color32 = Color32::from_rgb(0xff, 0xa9, 0x3d);
 const HOT: Color32 = Color32::from_rgb(0xff, 0x55, 0x4a);
@@ -456,17 +458,14 @@ fn activated(r: &egui::Response) -> bool {
     r.clicked() || (r.drag_stopped() && r.contains_pointer())
 }
 
-/// Sélecteur à plusieurs positions avec curseur glissant.
-/// `selected` = None : aucun choix actif (le curseur s'efface).
 /// Fréquences des presets sur le cadran FM (MHz).
 const DIAL_STATIONS: [f32; 5] = [89.6, 93.8, 98.0, 102.2, 106.4];
 const DIAL_BAND: (f32, f32) = (87.5, 108.0);
 
 /// Cadran FM : une réglette de 87,5 à 108 MHz, une station par preset et une
 /// aiguille qui glisse de l'une à l'autre. Clic sur une station, ou glisser
-/// l'aiguille : elle se cale sur la station la plus proche.
-/// Cadran FM : une station par preset, plus « Custom » (les réglages perso),
-/// grisée tant qu'il n'y en a pas (`enabled`).
+/// l'aiguille : elle se cale sur la station la plus proche. La dernière station,
+/// « Custom » (les réglages perso), est grisée tant qu'il n'y en a pas (`enabled`).
 fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], enabled: &[bool], selected: Option<usize>) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
@@ -550,6 +549,8 @@ fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], enabled: &[bo
     None
 }
 
+/// Sélecteur à plusieurs positions avec curseur glissant.
+/// `selected` = None : aucun choix actif (le curseur s'efface).
 fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
@@ -798,7 +799,9 @@ fn format_time(seconds: f32) -> String {
 /// Barre de progression du morceau. Clic ou glisser pour avancer : renvoie la
 /// position demandée (secondes) au relâchement.
 fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, preview: &mut Option<f32>) -> Option<f32> {
-    let (_, response) = alloc(ui, rect.size(), Id::NULL.with("progress"), Sense::click_and_drag());
+    // Posée à un endroit précis : elle ne doit pas réserver de place dans la
+    // colonne, sinon un vide apparaît sous la carte dès qu'un morceau joue.
+    let response = ui.interact(rect, Id::NULL.with("progress"), Sense::click_and_drag());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.dragged(), 0.12);
     let p = ui.painter_at(rect.expand(8.0));
     let frac_at = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -920,7 +923,7 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     p.line_segment([center + dir * (disc - 10.0), center + dir * (disc - 4.0)], Stroke::new(2.5, mix(TEXT, accent(), hover)));
 
     text(&p, Pos2::new(rect.center().x, rect.top() + 80.0), Align2::CENTER_TOP, spec.label, 12.5, TEXT);
-    lcd(&p, Pos2::new(rect.center().x, rect.top() + 98.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(MUTED, accent(), hover));
+    lcd(&p, Pos2::new(rect.center().x, rect.top() + 98.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(VALUE, accent(), hover));
     changed
 }
 
@@ -1131,7 +1134,9 @@ impl<'a> RadioApp<'a> {
             *shown = g.take().max(*shown - fall * 0.6).max(0.0);
         }
         self.agc_db = approach(self.agc_db, m.agc_gain_db.get(), 6.0, dt);
-        self.lufs = approach(self.lufs, m.out_lufs.get().max(-60.0), 4.0, dt);
+        // Son arrêté : pas de mesure (la dernière valeur resterait affichée).
+        let lufs = if self.core.running() || self.demo { m.out_lufs.get().max(-60.0) } else { -60.0 };
+        self.lufs = approach(self.lufs, lufs, 4.0, dt);
         self.match_db = approach(self.match_db, m.match_gain_db.get(), 6.0, dt);
         for i in 0..SPECTRUM_BANDS {
             let v = db_frac(lin_to_db(m.spectrum[i].take()), 48.0);
@@ -1216,6 +1221,39 @@ impl<'a> RadioApp<'a> {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+    }
+
+    /// Raccourcis de la fenêtre. Ignorés pendant qu'on écrit dans un champ.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // Sans répétition : garder la touche enfoncée ne saute pas dix morceaux.
+        let pressed = |key: Key| {
+            ctx.input_mut(|i| {
+                let first = i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, modifiers, .. } if *k == key && *modifiers == Modifiers::NONE)
+                });
+                if first {
+                    i.consume_key(Modifiers::NONE, key);
+                }
+                first
+            })
+        };
+        for (key, cmd) in [
+            (Key::Space, MediaCommand::PlayPause),
+            (Key::ArrowLeft, MediaCommand::Previous),
+            (Key::ArrowRight, MediaCommand::Next),
+        ] {
+            if pressed(key) {
+                self.core.media.send(cmd);
+            }
+        }
+        // Pendant le test à l'aveugle, O ne doit pas révéler ce qu'on écoute.
+        if pressed(Key::O) && self.blind.is_none() {
+            self.core.toggle_radio();
         }
     }
 
@@ -1340,19 +1378,19 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Vitesse d'un 33 tours, en radians par seconde.
-    /// Mipmaps : la pochette est réduite à ~35 px sur le vinyle, sans eux elle
-/// scintille et paraît pixelisée en tournant.
-const ART_TEXTURE: egui::TextureOptions = egui::TextureOptions {
-    mipmap_mode: Some(egui::TextureFilter::Linear),
-    ..egui::TextureOptions::LINEAR
-};
+    /// Mipmaps : la pochette est réduite à ~50 px sur le vinyle, sans eux elle
+    /// scintille et paraît pixelisée en tournant.
+    const ART_TEXTURE: egui::TextureOptions = egui::TextureOptions {
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+        ..egui::TextureOptions::LINEAR
+    };
 
-const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
+    /// Vitesse d'un 33 tours, en radians par seconde.
+    const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
 
     /// Fait tourner le vinyle : il démarre et s'arrête en douceur, comme une
     /// platine, et ne coûte plus rien une fois à l'arrêt.
-    fn step_vinyl(&mut self, ctx: &egui::Context, dt: f32) {
+    fn step_vinyl(&mut self, dt: f32) {
         let playing = self.now_playing().is_some_and(|(_, _, playing)| playing);
         let target = if playing { Self::VINYL_SPEED } else { 0.0 };
         self.vinyl_speed += (target - self.vinyl_speed) * (1.0 - (-dt * 2.2).exp());
@@ -1360,9 +1398,6 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
             self.vinyl_speed = target;
         }
         self.vinyl_angle = (self.vinyl_angle + self.vinyl_speed * dt) % std::f32::consts::TAU;
-        if self.vinyl_speed > 0.0 {
-            ctx.request_repaint();
-        }
     }
 
     /// Vinyle dans `rect` : la pochette sert d'étiquette et tourne avec le disque,
@@ -1557,7 +1592,7 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
         let inner = rect.shrink(PAD);
         let ctx = ui.ctx().clone();
         let radio = self.radio_anim(&ctx);
-        let left_w = 232.0;
+        let left_w = 276.0;
 
         // Sélecteur original / radio.
         let mut child = ui.new_child(
@@ -1582,35 +1617,39 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
         }
 
         // Morceau en cours, ou message d'état.
-        let block = Rect::from_min_size(inner.min + Vec2::new(0.0, 54.0), Vec2::new(left_w, 96.0));
+        let block = Rect::from_min_size(inner.min + Vec2::new(0.0, 52.0), Vec2::new(left_w, 98.0));
+        // Le vinyle à gauche ; titre, progression et boutons à sa droite.
+        let art_rect = Rect::from_min_size(block.min, Vec2::splat(block.height()));
+        let tx = art_rect.right() + 14.0;
+        let tw = block.right() - tx;
         let playing = self.now_playing();
         if !self.core.status.is_empty() && !self.demo {
             let galley = ui.painter().layout(self.core.status.clone(), FontId::proportional(12.0), WARM, left_w);
             ui.painter().galley(block.min, galley, WARM);
         } else if let Some((title, artist, is_playing)) = playing {
-            let art_rect = Rect::from_min_size(block.min, Vec2::splat(58.0));
             self.draw_art(ui, art_rect);
-            let tx = art_rect.right() + 12.0;
-            let tw = block.right() - tx;
             let p = ui.painter();
-            text_ellipsis(p, Pos2::new(tx, block.top() + 2.0), &title, 14.0, TEXT, tw);
-            text_ellipsis(p, Pos2::new(tx, block.top() + 22.0), &artist, 12.0, MUTED, tw);
+            text_ellipsis(p, Pos2::new(tx, block.top()), &title, 14.0, TEXT, tw);
+            text_ellipsis(p, Pos2::new(tx, block.top() + 19.0), &artist, 12.0, MUTED, tw);
 
             // Progression : la position demandée reste affichée le temps que le lecteur suive.
             let (position, duration) = self.timeline();
             if let Some(duration) = duration {
-                let bar = Rect::from_min_size(Pos2::new(tx, block.top() + 44.0), Vec2::new(tw, 12.0));
+                let bar = Rect::from_min_size(Pos2::new(tx, block.top() + 38.0), Vec2::new(tw, 12.0));
                 if let Some(target) = progress_bar(ui, bar, position, duration, &mut self.seek_preview) {
                     self.core.media.send(MediaCommand::Seek(target));
                     self.pending_seek = Some((target, self.time));
                 }
-                let times = format!("{} / {}", format_time(self.seek_preview.unwrap_or(position)), format_time(duration));
-                lcd(ui.painter(), Pos2::new(block.right(), block.top() + 81.0), Align2::RIGHT_CENTER, &times, 10.5, MUTED);
+                let y = block.top() + 57.0;
+                lcd(ui.painter(), Pos2::new(tx, y), Align2::LEFT_CENTER, &format_time(self.seek_preview.unwrap_or(position)), 10.0, VALUE);
+                lcd(ui.painter(), Pos2::new(block.right(), y), Align2::RIGHT_CENTER, &format_time(duration), 10.0, VALUE);
             }
 
+            // Boutons centrés sous la progression.
+            let row_w = 3.0 * 30.0 + 2.0 * 10.0;
             let mut controls = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(Rect::from_min_size(Pos2::new(block.left(), block.top() + 66.0), Vec2::new(left_w, 30.0)))
+                    .max_rect(Rect::from_min_size(Pos2::new(tx + (tw - row_w) / 2.0, block.bottom() - 30.0), Vec2::new(row_w, 30.0)))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             controls.spacing_mut().item_spacing.x = 10.0;
@@ -1620,15 +1659,15 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
                 }
             }
         } else {
-            let p = ui.painter();
-            let art_rect = Rect::from_min_size(block.min, Vec2::splat(58.0));
             self.draw_art(ui, art_rect);
-            text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 8.0), Align2::LEFT_TOP, "Nothing playing", 14.0, TEXT);
-            text(p, Pos2::new(art_rect.right() + 12.0, block.top() + 30.0), Align2::LEFT_TOP, "Play a song in Spotify", 12.0, MUTED);
+            let app = if self.core.direct { self.core.direct_app_name() } else { "Spotify".into() };
+            let p = ui.painter();
+            text(p, Pos2::new(tx, block.center().y - 11.0), Align2::LEFT_CENTER, "Nothing playing", 14.0, TEXT);
+            text_ellipsis(p, Pos2::new(tx, block.center().y + 2.0), &format!("Play a song in {app}"), 12.0, MUTED, tw);
         }
 
         // Volume égal + volume perçu.
-        let row_y = inner.bottom() - 48.0;
+        let row_y = inner.bottom() - 46.0;
         let mut toggle_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(Pos2::new(inner.left(), row_y - 11.0), Vec2::new(40.0, 22.0)))
@@ -1644,16 +1683,17 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
         let match_label = if matched { format!("Match volume  {:+.1} dB", self.match_db) } else { "Match volume".to_string() };
         text(p, Pos2::new(inner.left() + 48.0, row_y), Align2::LEFT_CENTER, &match_label, 12.0, if matched { TEXT } else { MUTED });
         let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
-        lcd(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, MUTED);
+        lcd(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, VALUE);
 
         // Niveaux de sortie L / R.
         for (i, ch) in ["L", "R"].iter().enumerate() {
-            let y = inner.bottom() - 22.0 + i as f32 * 18.0;
-            text(p, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, ch, 12.0, MUTED);
+            let y = inner.bottom() - 23.0 + i as f32 * 17.0;
+            // JetBrains Mono : le R de Space Grotesk ressemble à un A à cette taille.
+            mono(p, Pos2::new(inner.left(), y - 1.0), Align2::LEFT_CENTER, ch, 11.5, MUTED);
             let bar = Rect::from_min_size(Pos2::new(inner.left() + 16.0, y - 3.0), Vec2::new(left_w - 70.0, 6.0));
             level_meter(p, bar, self.out_db[i], 48.0);
             let v = if self.out_db[i] <= -59.0 { "−∞".to_string() } else { format!("{:.1}", self.out_db[i]) };
-            lcd(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, MUTED);
+            lcd(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, VALUE);
         }
 
         // Analyseur de spectre, avec halo teinté par la pochette.
@@ -1708,10 +1748,10 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
         }
 
         // Type de station (FM, AM, vintage), juste après le titre de la carte.
-        let station_w = 168.0;
+        let station_w = 184.0;
         let mut station_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(Pos2::new(rect.left() + 108.0, rect.top() + 9.0), Vec2::new(station_w, 30.0)))
+                .max_rect(Rect::from_min_size(Pos2::new(rect.left() + 100.0, rect.top() + 9.0), Vec2::new(station_w, 30.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
         let labels = Station::ALL.map(Station::label);
@@ -1780,7 +1820,7 @@ const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
             let bar = Rect::from_min_size(Pos2::new(x + 92.0, y - 3.0), Vec2::new(col_w - 92.0 - 62.0, 6.0));
             hbar(p, bar, self.gr_db[i] / 12.0, color);
             let value = if self.gr_db[i] < 0.05 { "0.0 dB".to_string() } else { format!("−{:.1} dB", self.gr_db[i]) };
-            lcd(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &value, 11.0, MUTED);
+            lcd(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &value, 11.0, VALUE);
         }
     }
 
@@ -2012,7 +2052,7 @@ impl eframe::App for RadioApp<'_> {
         self.apply_window_mode(&ctx);
         self.step_width_anim(&ctx);
         let frame_dt = ctx.input(|i| i.stable_dt).min(0.1);
-        self.step_vinyl(&ctx, frame_dt);
+        self.step_vinyl(frame_dt);
         let playing = self.demo || self.core.media.with(|np| np.is_some_and(|n| n.playing));
         self.thumbbar.update(frame, playing);
         if let Some(cmd) = platform::take_thumb_click() {
@@ -2027,6 +2067,7 @@ impl eframe::App for RadioApp<'_> {
                 Err(e) => self.core.status = format!("Can't restart: {e}"),
             }
         }
+        self.handle_shortcuts(&ctx);
         self.core.tick();
         self.core.save_if_due();
         self.update_meters(dt);
@@ -2038,6 +2079,9 @@ impl eframe::App for RadioApp<'_> {
         let interval = match (minimized, self.core.running(), sound) {
             (true, _, _) => 250,
             (false, true, true) => 16,
+            // Le vinyle tourne : 60 images/s aussi, mais pas plus (un écran à 144 Hz
+            // ferait travailler la carte graphique pour rien).
+            (false, _, _) if self.vinyl_speed > 0.0 => 16,
             (false, true, false) => 33,
             (false, false, _) => 50,
         };
