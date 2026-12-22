@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 (2026-12-22)
+
+- New knobs, with depth: brushed metal, a notched rim, and a ring of light set into the same collar.
+
 ## 1.1.0 (2026-12-22)
 
 - **Nine gradients** in **Settings > Appearance**, next to the plain colors: Crimson, Sunset, Citrus, Ocean, Frost, Ice, Aurora, Neon and Chrome. They color the spectrum, buttons, knobs, volume and meters.

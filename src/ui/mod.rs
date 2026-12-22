@@ -1157,6 +1157,107 @@ const VOLUME: usize = 8;
 
 const KNOB_SIZE: Vec2 = Vec2::new(80.0, 112.0);
 
+/// Rings around `center`, each radius with its own colors: `color` gets the index of the
+/// radius and the direction (radians, 0 = right, clockwise).
+fn rings(p: &egui::Painter, center: Pos2, radii: &[f32], color: impl Fn(usize, f32) -> Color32) {
+    const SEGMENTS: u32 = 144;
+    let mut mesh = egui::Mesh::default();
+    for (i, r) in radii.iter().enumerate() {
+        for k in 0..SEGMENTS {
+            let a = k as f32 / SEGMENTS as f32 * 2.0 * PI;
+            mesh.colored_vertex(center + Vec2::new(a.cos(), a.sin()) * *r, color(i, a));
+        }
+    }
+    for i in 0..radii.len() as u32 - 1 {
+        for k in 0..SEGMENTS {
+            let (q, next) = (i * SEGMENTS + k, i * SEGMENTS + (k + 1) % SEGMENTS);
+            mesh.add_triangle(q, next, q + SEGMENTS);
+            mesh.add_triangle(next, q + SEGMENTS, next + SEGMENTS);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+/// Collar that holds a knob and its ring of light in one piece: a shallow dish with a
+/// beveled edge, and the groove of the light in it.
+fn knob_collar(p: &egui::Painter, center: Pos2, radius: f32, light: f32, from: f32, to: f32) {
+    let facing = |a: f32| (a - vinyl::LIGHT).cos();
+    let tone = |v: f32| Color32::from_rgb((v * 232.0) as u8, (v * 243.0) as u8, (v * 255.0) as u8);
+    rings(p, center, &[0.0, light - 3.0, radius - 1.6, radius - 0.8, radius - 0.2, radius + 0.6], |i, a| match i {
+        // Hollow: the side of the light is in the shadow, the far side catches it.
+        0 | 1 => tone(0.065 - 0.012 * facing(a)),
+        2 => tone(0.1 - 0.035 * facing(a)),
+        3 => tone(0.13 - 0.05 * facing(a)),
+        4 => tone(0.17 + 0.09 * facing(a)),
+        _ => Color32::TRANSPARENT,
+    });
+    arc(p, center, light, from, to, 5.0, |_| rgb(0x07080a));
+    arc(p, center + Vec2::new(0.3, 0.5), light, from, to, 3.8, |_| rgb(0x23272c));
+}
+
+/// Soft shadow of a knob on the card, away from the light.
+fn knob_shadow(p: &egui::Painter, center: Pos2, radius: f32) {
+    let shadow = Color32::from_black_alpha(150);
+    let colors = [shadow, shadow, shadow.gamma_multiply(0.55), Color32::TRANSPARENT];
+    rings(p, center + Vec2::new(2.0, 4.0), &[0.0, radius - 3.0, radius + 1.0, radius + 7.0], |i, _| colors[i]);
+}
+
+/// Knob seen from above, lit from the top left like the vinyl: notched and beveled rim,
+/// brushed metal top. `pointer` is its angle (0 = up); the notches turn with
+/// it, the light doesn't.
+///
+/// `spill` gives the light of the ring that falls on the rim: a color and its strength, in
+/// each direction (0 = up).
+fn knob_body(p: &egui::Painter, center: Pos2, radius: f32, pointer: f32, hover: f32, spill: impl Fn(f32) -> (Color32, f32)) {
+    let facing = |a: f32| (a - vinyl::LIGHT).cos();
+    let gray = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        Color32::from_rgb((v * 232.0) as u8, (v * 243.0) as u8, (v * 255.0) as u8)
+    };
+    let clear = Color32::TRANSPARENT;
+
+    // Rim: notches, brighter on the side of the light.
+    let top = radius - 3.6;
+    let rim = |a: f32| {
+        let notch = (30.0 * (a - pointer)).cos();
+        0.2 + 0.03 * hover + 0.16 * facing(a) + 0.045 * notch * (0.6 + 0.4 * facing(a))
+    };
+    rings(p, center, &[top - 0.5, radius - 0.9, radius - 0.4, radius + 0.4], |i, a| match i {
+        0 => gray(rim(a) * 0.55),
+        1 | 2 => {
+            let edge = if i == 2 { 0.16 * facing(a).max(0.0).powi(2) } else { 0.0 };
+            let up = (a + 1.5 * PI).rem_euclid(2.0 * PI) - PI;
+            let (color, strength) = spill(up);
+            mix(gray(rim(a) + edge), color, strength * if i == 2 { 1.0 } else { 0.6 })
+        }
+        _ => clear,
+    });
+
+    // Top: brushed in circles, so the light makes two opposite streaks. A little hollow:
+    // the far side is brighter.
+    let brushed = |a: f32, depth: f32| {
+        let streak = facing(a).abs().powi(9);
+        gray(0.15 + 0.03 * hover + (0.17 * streak - 0.03 * facing(a)) * depth)
+    };
+    rings(p, center, &[0.0, top * 0.35, top - 1.2, top - 0.3, top + 0.4], |i, a| match i {
+        0 => brushed(a, 0.35),
+        1 => brushed(a, 0.7),
+        2 => brushed(a, 1.0),
+        // Chamfer: a thin line of light.
+        3 => gray(0.2 + 0.03 * hover + 0.24 * facing(a).max(0.0) + 0.1 * (-facing(a)).max(0.0)),
+        _ => clear,
+    });
+
+    // Pointer, engraved.
+    let dir = Vec2::new(pointer.sin(), -pointer.cos());
+    let (from, to) = (center + dir * (top * 0.45), center + dir * (top - 3.0));
+    p.line_segment([from + Vec2::new(0.5, 0.9), to + Vec2::new(0.5, 0.9)], Stroke::new(3.4, Color32::from_black_alpha(130)));
+    let ink = mix(TEXT, accent(), hover);
+    p.line_segment([from, to], Stroke::new(2.4, ink));
+    p.circle_filled(from, 1.2, ink);
+    p.circle_filled(to, 1.2, ink);
+}
+
 /// Drag vertically to adjust, Shift for fine adjustment, double-click to go back to
 /// the preset's value. `shown` is the displayed (animated) value.
 fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec: &KnobSpec, dt: f32) -> bool {
@@ -1188,30 +1289,31 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     let p = ui.painter_at(rect.expand(8.0));
     let center = Pos2::new(rect.center().x, rect.top() + 38.0);
     let angle = |v: f32| (-135.0 + 270.0 * (v - spec.min) / (spec.max - spec.min)) * PI / 180.0;
-    let radius = 31.0;
+    let radius = 28.6;
 
-    arc(&p, center, radius, angle(spec.min), angle(spec.max), 5.0, |_| TRACK);
+    knob_collar(&p, center, 33.5, radius, angle(spec.min), angle(spec.max));
+    knob_shadow(&p, center, 22.0);
     let (a, b) = (angle(spec.origin), angle(*shown));
     let dial = ((a - angle(spec.min)) / (1.5 * PI), (b - angle(spec.min)) / (1.5 * PI));
     if (a - b).abs() > 0.01 {
-        let width = 5.0 + hover;
-        arc(&p, center, radius, a, b, width + 7.0, |t| accent_at(t).gamma_multiply(lerp(0.06, 0.1, t) * (1.0 + hover)));
+        let width = 3.6 + 0.6 * hover;
+        arc(&p, center, radius, a, b, width + 5.0, |t| accent_at(t).gamma_multiply(lerp(0.06, 0.1, t) * (1.0 + hover)));
         arc(&p, center, radius, a, b, width, |t| accent_arc(t, dial));
         let relief = Relief::now();
         if !relief.is_flat() {
             relief_ring(&p, center, radius, a, b, width, relief, |t| accent_arc(t, dial));
             let tip = center + Vec2::new(b.sin(), -b.cos()) * radius;
-            glow(&p, tip, 13.0, BLUE_ICE, 1.3 * relief.ice);
+            glow(&p, tip, 10.0, BLUE_ICE, 1.2 * relief.ice);
         }
     }
 
-    // Central disc and pointer.
-    let disc = 23.0 + hover;
-    p.circle_filled(center + Vec2::new(0.0, 2.0), disc, Color32::from_black_alpha(90));
-    p.circle_filled(center, disc, mix(SURFACE, TRACK, hover));
-    p.circle_stroke(center, disc, Stroke::new(1.0, CARD_BORDER_HOVER));
-    let dir = Vec2::new(b.sin(), -b.cos());
-    p.line_segment([center + dir * (disc - 10.0), center + dir * (disc - 4.0)], Stroke::new(2.5, mix(TEXT, accent(), hover)));
+    let (low, high) = (a.min(b), a.max(b));
+    let lit = (high - low).min(0.3) / 0.3;
+    knob_body(&p, center, 24.0 + 0.5 * hover, b, hover, |up| {
+        let outside = (low - up).max(up - high).max(0.0);
+        let t = if (b - a).abs() > 0.01 { ((up - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
+        (accent_arc(t, dial), 0.6 * lit * (1.0 - outside / 0.35).max(0.0))
+    });
 
     text(&p, Pos2::new(rect.center().x, rect.top() + 80.0), Align2::CENTER_TOP, spec.label, 12.5, TEXT);
     number(&p, Pos2::new(rect.center().x, rect.top() + 100.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(VALUE, accent(), hover));
