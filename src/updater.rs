@@ -168,7 +168,7 @@ mod imp {
     use std::path::PathBuf;
     use std::process::Command;
 
-    const API: &str = concat!("https://api.github.com/repos/0xlwd/radio-fx/releases/tags/", env!("HZFX_CHANNEL"));
+    const API: &str = concat!("https://api.github.com/repos/0xlwd/hzfx/releases/tags/", env!("HZFX_CHANNEL"));
     /// Keeps curl from opening a console.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

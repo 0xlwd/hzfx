@@ -483,10 +483,7 @@ impl RadioApp<'_> {
 
         ui.add_space(6.0);
         section_title(ui, "Shortcuts");
-        let mut shortcuts = vec![("Space", "Play or pause"), ("← →", "Previous or next song"), ("O", "Original or Radio")];
-        if platform::SUPPORTS_TRAY {
-            shortcuts.push((platform::HOTKEY_LABEL, "Original or Radio, from any app"));
-        }
+        let shortcuts = [("Space", "Play or pause"), ("← →", "Previous or next song"), ("O", "Original or Radio")];
         egui::Grid::new("shortcuts").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
             for (keys, action) in shortcuts {
                 ui.add(egui::Label::new(egui::RichText::new(keys).color(TEXT).size(12.0)).extend());

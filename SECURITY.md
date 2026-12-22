@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Only the [latest release](https://github.com/0xlwd/radio-fx/releases/tag/latest) gets fixes.
+Only the [latest release](https://github.com/0xlwd/hzfx/releases/tag/latest) gets fixes.
 
 ## Report a vulnerability
 
-Please don't open a public issue. Use the private form instead: [report a vulnerability](https://github.com/0xlwd/radio-fx/security/advisories/new).
+Please don't open a public issue. Use the private form instead: [report a vulnerability](https://github.com/0xlwd/hzfx/security/advisories/new).
 
 Describe what an attacker could do and how to reproduce it. You can attach `radio-fx.log`: it doesn't contain song titles.
 

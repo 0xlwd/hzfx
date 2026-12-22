@@ -1,5 +1,5 @@
-//! System integration: system tray, global shortcut, launch with Windows, single
-//! instance. On other systems, all of it is disabled.
+//! System integration: system tray, launch with Windows, single instance. On other
+//! systems, all of it is disabled.
 
 /// What the user asked for from outside the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,8 +12,6 @@ pub enum PlatformEvent {
     Quit,
 }
 
-pub const HOTKEY_LABEL: &str = "Ctrl + Alt + R";
-
 #[cfg(windows)]
 pub use windows_impl::*;
 
@@ -25,8 +23,6 @@ mod windows_impl {
     use super::PlatformEvent;
     use std::ptr::{null, null_mut};
 
-    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
@@ -55,8 +51,6 @@ mod windows_impl {
 
     pub struct Platform {
         _tray: TrayIcon,
-        _hotkeys: GlobalHotKeyManager,
-        hotkey_id: u32,
         open_id: tray_icon::menu::MenuId,
         quit_id: tray_icon::menu::MenuId,
         radio_item: CheckMenuItem,
@@ -104,7 +98,7 @@ mod windows_impl {
         }
     }
 
-    // --- Tray icon, menu and shortcut events ------------------------------------
+    // --- Tray icon and menu events ----------------------------------------------
     //
     // With the window open, the window's loop sleeps as long as nothing happens to
     // it: a click on "Quit" in the menu was only seen the next time the mouse
@@ -119,7 +113,6 @@ mod windows_impl {
     struct Queues {
         menu: (Mutex<Sender<MenuEvent>>, Mutex<Receiver<MenuEvent>>),
         tray: (Mutex<Sender<TrayIconEvent>>, Mutex<Receiver<TrayIconEvent>>),
-        hotkey: (Mutex<Sender<GlobalHotKeyEvent>>, Mutex<Receiver<GlobalHotKeyEvent>>),
         waker: Mutex<Option<Waker>>,
     }
 
@@ -133,7 +126,6 @@ mod windows_impl {
             Queues {
                 menu: pair(),
                 tray: pair(),
-                hotkey: pair(),
                 waker: Mutex::new(None),
             }
         })
@@ -167,12 +159,6 @@ mod windows_impl {
             }
             wake();
         }));
-        GlobalHotKeyEvent::set_event_handler(Some(|e: GlobalHotKeyEvent| {
-            if let Ok(tx) = queues().hotkey.0.lock() {
-                let _ = tx.send(e);
-            }
-            wake();
-        }));
     }
 
     fn try_recv<T>(rx: &Mutex<Receiver<T>>) -> Option<T> {
@@ -198,18 +184,11 @@ mod windows_impl {
                 .build()
                 .map_err(|e| e.to_string())?;
 
-            let hotkeys = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
-            let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
-            // If the shortcut is already taken by another app, go on without it.
-            let _ = hotkeys.register(hotkey);
-
             // SAFETY: null-terminated UTF-16 string; auto-reset event.
             let show_event = unsafe { CreateEventW(null(), 0, 0, wide(SHOW_EVENT_NAME).as_ptr()) };
 
             Ok(Self {
                 _tray: tray,
-                _hotkeys: hotkeys,
-                hotkey_id: hotkey.id(),
                 open_id: open.id().clone(),
                 quit_id: quit.id().clone(),
                 radio_item,
@@ -248,11 +227,6 @@ mod windows_impl {
                     return Some(PlatformEvent::Show);
                 }
             }
-            while let Some(e) = try_recv(&q.hotkey.1) {
-                if e.id == self.hotkey_id && e.state == HotKeyState::Pressed {
-                    return Some(PlatformEvent::ToggleRadio);
-                }
-            }
             // SAFETY: valid or null handle; WaitForSingleObject accepts a zero timeout.
             if !self.show_event.is_null() && unsafe { WaitForSingleObject(self.show_event, 0) } == WAIT_OBJECT_0 {
                 return Some(PlatformEvent::Show);
@@ -261,8 +235,8 @@ mod windows_impl {
         }
 
         /// Window closed: waits for the next event, `timeout_ms` at most, while pumping
-        /// Windows messages (needed by the tray icon and the shortcut). None if the
-        /// time runs out without an event.
+        /// Windows messages (needed by the tray icon). None if the time runs out
+        /// without an event.
         /// Uses almost nothing: the thread sleeps as long as nothing happens.
         pub fn wait(&self, timeout_ms: u32) -> Option<PlatformEvent> {
             if let Some(e) = self.poll() {

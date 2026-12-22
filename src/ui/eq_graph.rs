@@ -177,7 +177,7 @@ pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spect
         let r = 8.0 + 2.5 * grow;
         p.circle_filled(pos, r, mix(CARD, c, 0.25 + 0.75 * grow));
         p.circle_stroke(pos, r, Stroke::new(2.0, c));
-        text(&p, pos, Align2::CENTER_CENTER, &(i + 1).to_string(), 10.0, mix(TEXT, ON_ACCENT, grow));
+        text(&p, pos, Align2::CENTER_CENTER, &(i + 1).to_string(), 10.0, mix(TEXT, on_accent(), grow));
         if active {
             let detail = if has_gain(band.kind) {
                 format!("{} · {:+.1} dB · Q {:.2}", format_freq(band.freq), band.gain_db, band.q)

@@ -42,15 +42,23 @@ const ON_ACCENT: Color32 = Color32::from_rgb(0x12, 0x14, 0x10);
 const WARM: Color32 = Color32::from_rgb(0xff, 0xa9, 0x3d);
 const HOT: Color32 = Color32::from_rgb(0xff, 0x55, 0x4a);
 
-/// Accent colors offered in the settings.
-pub const ACCENTS: [(&str, Color32); 6] = [
+/// Accent colors offered in the settings. Their index is saved: add new ones at the
+/// end, and place them in `ACCENT_ORDER`.
+pub const ACCENTS: [(&str, Color32); 10] = [
     ("Lime", Color32::from_rgb(0xbf, 0xf2, 0x3a)),
     ("Mint", Color32::from_rgb(0x3d, 0xf0, 0xb0)),
     ("Sky", Color32::from_rgb(0x52, 0xb9, 0xff)),
     ("Lavender", Color32::from_rgb(0xae, 0x93, 0xff)),
     ("Coral", Color32::from_rgb(0xff, 0x7d, 0x5c)),
     ("Pink", Color32::from_rgb(0xff, 0x6b, 0xb0)),
+    ("Blood red", Color32::from_rgb(0xc2, 0x0f, 0x1f)),
+    ("Gold", Color32::from_rgb(0xff, 0xcc, 0x3d)),
+    ("Cobalt", Color32::from_rgb(0x4d, 0x7a, 0xff)),
+    ("Silver", Color32::from_rgb(0xd3, 0xd9, 0xe2)),
 ];
+
+/// Order in the settings: around the color wheel, then the neutral one.
+const ACCENT_ORDER: [usize; 10] = [6, 4, 7, 0, 1, 2, 8, 3, 5, 9];
 
 /// Displayed accent, animated toward the chosen one (stored as packed RGBA).
 static ACCENT_NOW: AtomicU32 = AtomicU32::new(0xbff23aff);
@@ -63,6 +71,17 @@ fn accent() -> Color32 {
 fn set_accent_now(c: Color32) {
     let v = (c.r() as u32) << 24 | (c.g() as u32) << 16 | (c.b() as u32) << 8 | 0xff;
     ACCENT_NOW.store(v, Ordering::Relaxed);
+}
+
+/// Text and icons on top of the accent: dark on bright colors, light on deep ones.
+fn on_accent() -> Color32 {
+    ink_on(accent())
+}
+
+fn ink_on(background: Color32) -> Color32 {
+    let [r, g, b, _] = egui::Rgba::from(background).to_array();
+    // Relative luminance at which dark and light text have the same contrast.
+    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 { ON_ACCENT } else { TEXT }
 }
 
 /// Dark version of the accent (bottom of the gradients).
@@ -414,11 +433,11 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
     }
     let font_size = (size.y * 0.38).clamp(11.0, 13.5);
     for (i, label) in labels.iter().enumerate() {
-        // The text turns dark when the thumb is under it.
+        // The text changes color when the thumb is under it.
         let under = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * visible;
         let base = if hovered == Some(i) { TEXT } else { MUTED };
         let c = Pos2::new(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
-        text(&p, c, Align2::CENTER_CENTER, label, font_size, mix(base, ON_ACCENT, under));
+        text(&p, c, Align2::CENTER_CENTER, label, font_size, mix(base, on_accent(), under));
     }
     if response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -445,7 +464,7 @@ fn pill_button_id(ui: &mut egui::Ui, id: Id, label: &str, width: f32, highlight:
     let press = press_feedback(ui, &response, if highlight { TEXT } else { accent() });
     let p = ui.painter_at(rect.expand(2.0));
     let (fill, ink) = if highlight {
-        (mix(mix(accent(), TEXT, hover * 0.3), accent_deep(), press * 0.35), ON_ACCENT)
+        (mix(mix(accent(), TEXT, hover * 0.3), accent_deep(), press * 0.35), on_accent())
     } else {
         (mix(mix(SURFACE, TRACK, hover), CARD_BORDER_HOVER, press), TEXT)
     };
@@ -475,7 +494,7 @@ fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
     let x = lerp(rect.left() + 11.0, rect.right() - 11.0, t);
     let stretch = 5.0 * press;
     let knob = Rect::from_center_size(Pos2::new(x + stretch * (0.5 - t), rect.center().y), Vec2::new(16.0 + stretch, 16.0));
-    p.rect_filled(knob, CornerRadius::same(8), mix(MUTED, ON_ACCENT, t));
+    p.rect_filled(knob, CornerRadius::same(8), mix(MUTED, on_accent(), t));
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -498,7 +517,7 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
         glow(&p, c, 34.0 + 10.0 * level, accent(), t * (0.6 + 1.4 * level));
     }
     p.circle_filled(c, (19.0 + hover) * (1.0 - 0.1 * press), mix(SURFACE, accent(), t));
-    let ink = mix(MUTED, ON_ACCENT, t);
+    let ink = mix(MUTED, on_accent(), t);
     // "Power" glyph: arc open at the top + vertical line.
     arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, ink, ink);
     p.line_segment([c - Vec2::new(0.0, 10.0), c - Vec2::new(0.0, 2.0)], Stroke::new(2.2, ink));
@@ -605,7 +624,7 @@ fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) 
     } else {
         p.circle_filled(c, size / 2.0 * (1.0 - 0.1 * press), TRACK.gamma_multiply(hover.max(press)));
     }
-    let ink = if main { ON_ACCENT } else { mix(MUTED, TEXT, hover) };
+    let ink = if main { mix(ON_ACCENT, on_accent(), hover.max(press)) } else { mix(MUTED, TEXT, hover) };
     let tri = |pts: Vec<Pos2>| Shape::convex_polygon(pts, ink, Stroke::NONE);
     match cmd {
         MediaCommand::PlayPause if playing => {
@@ -910,7 +929,7 @@ impl<'a> RadioApp<'a> {
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         cc.egui_ctx.set_global_style(style);
         install_fonts(&cc.egui_ctx);
-        // A click in the tray menu (or the shortcut) wakes the window up.
+        // A click in the tray menu wakes the window up.
         let ctx = cc.egui_ctx.clone();
         platform::set_waker(Some(Box::new(move || ctx.request_repaint())));
 
@@ -1658,8 +1677,9 @@ impl<'a> RadioApp<'a> {
     fn draw_accent_picker(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Color").color(MUTED));
-            ui.add_space(8.0);
-            for (i, (name, color)) in ACCENTS.iter().enumerate() {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for i in ACCENT_ORDER {
+                let (name, color) = &ACCENTS[i];
                 let (rect, response) = alloc(ui, Vec2::splat(26.0), Id::NULL.with(("accent", i)), Sense::click());
                 let press = press_feedback(ui, &response, *color);
                 let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12) - 0.6 * press;
@@ -1927,6 +1947,27 @@ impl eframe::App for RadioApp<'_> {
             WindowMode::Mini => self.draw_mini(ui),
             WindowMode::Visualizer => self.draw_visualizer(ui),
             WindowMode::Full | WindowMode::Panel => self.draw_full(ui, dt),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_accent_is_offered_once_and_keeps_its_text_readable() {
+        let mut order = ACCENT_ORDER;
+        order.sort_unstable();
+        assert!(order.iter().copied().eq(0..ACCENTS.len()));
+        let luminance = |c: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        for (name, color) in ACCENTS {
+            let (a, b) = (luminance(color), luminance(ink_on(color)));
+            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(contrast >= 4.5, "{name}: {contrast}");
         }
     }
 }

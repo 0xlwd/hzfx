@@ -108,8 +108,7 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - The **current song** (title, artist, artwork) shows with previous / play / next buttons. This comes from the Windows media API, so there's no need for the Spotify API. The spectrum glow takes the artwork's color.
 - **Compact mode** (the button next to minimize) turns the window into a small always-on-top bar with the artwork, playback buttons, progress and spectrum. Double-click it to go back to the full window.
 - Pick the **accent color** in **Settings**.
-- **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click for the menu.
-- **Ctrl + Alt + R** switches between Original and Radio, even with the window closed.
+- **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click to switch between Original and Radio or quit.
 - Hovering the taskbar icon shows **previous / play / next** buttons under the window preview (Windows).
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
 - Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac). The folder keeps the former name, so existing settings still work.
@@ -137,7 +136,7 @@ src/
 ├── audio.rs       Capture and playback (cpal / WASAPI), ring buffer, clock drift
 ├── direct.rs      Direct capture of a music app on Windows (process loopback)
 ├── crashlog.rs    Diagnostic log (radio-fx.log in the settings folder)
-├── platform.rs    System tray, global hotkey, launch at startup, system volume (Windows)
+├── platform.rs    System tray, launch at startup, system volume (Windows)
 ├── config.rs      Saves the settings
 ├── params.rs      Settings, presets, lock-free shared meters (atomics)
 ├── media.rs       Current song and controls (Windows media API, AppleScript on Mac)
