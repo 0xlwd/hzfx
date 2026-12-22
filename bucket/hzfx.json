@@ -1,12 +1,12 @@
 {
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "FM, AM and vintage radio sound for Spotify and other music apps.",
     "homepage": "https://github.com/0xlwd/hzfx",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/0xlwd/hzfx/releases/download/v1.2.0/HzFX.exe",
-            "hash": "9a325a410ecdf465dd8f604d8688bdcafa4fcbbf529b13bf309269ec7d386957"
+            "url": "https://github.com/0xlwd/hzfx/releases/download/v1.2.1/HzFX.exe",
+            "hash": "629ca71c6676db3bf6a19195fce7f6d5d0a95107d2a77660492e0ef10b06ec0c"
         }
     },
     "shortcuts": [
