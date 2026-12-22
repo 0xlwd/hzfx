@@ -434,7 +434,11 @@ impl RadioChain {
 
         for frame in buf.chunks_exact_mut(2) {
             self.app_gain = self.app_target + self.app_coeff * (self.app_gain - self.app_target);
-            let (dry_l, dry_r) = (frame[0] / self.app_gain, frame[1] / self.app_gain);
+            // Quand le curseur (ou Windows) remonte le volume d'un coup, le son arrive
+            // plus fort quelques millisecondes avant qu'on le sache. Un morceau ne
+            // dépasse jamais 1 : au-delà, c'est ce décalage, pas de la musique.
+            let undo = |x: f32| (x / self.app_gain).clamp(-1.0, 1.0);
+            let (dry_l, dry_r) = (undo(frame[0]), undo(frame[1]));
 
             let c = self.param_coeff;
             self.mix = target_mix + self.mix_coeff * (self.mix - target_mix);
@@ -800,6 +804,30 @@ mod tests {
         assert!((tiny / full / 0.004 - 1.0).abs() < 0.05 && (agc - agc_tiny).abs() < 0.3, "{} et {agc_tiny} dB", tiny / full);
         let (back, _) = run(1.0, 0.1);
         assert!((back / full - 1.0).abs() < 0.1, "remonté : {}", back / full);
+    }
+
+    /// Ce qui s'est passé avec le processus de secours : Spotify remis à son volume
+    /// normal pendant que la capture compense encore ses −60 dB (×1000).
+    #[test]
+    fn a_huge_input_spike_stays_short_and_doesnt_upset_auto_volume() {
+        let params = Params::default();
+        let meters = Meters::default();
+        let mut chain = RadioChain::new(48_000);
+        chain.set_app_volume(0.1);
+        let mut run = |amp: f32, blocks: usize| {
+            let mut peak = 0f32;
+            for _ in 0..blocks {
+                let mut b = sine(48_000.0, 500.0, amp, 480);
+                chain.process_interleaved(&mut b, &params, &meters);
+                peak = b.iter().fold(peak, |m, v| m.max(v.abs()));
+            }
+            (peak, meters.agc_gain_db.get())
+        };
+        let (_, before) = run(0.02, 3_000);
+        let (peak, _) = run(20.0, 5);
+        let (_, after) = run(0.02, 100);
+        assert!(peak <= 0.1 + 1e-4, "pic à {peak}");
+        assert!((before - after).abs() < 2.5, "auto volume : {before} puis {after} dB");
     }
 
     #[test]
