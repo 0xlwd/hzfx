@@ -11,9 +11,9 @@
 use std::sync::{Arc, Mutex};
 
 /// Commit of this build (see build.rs).
-pub const COMMIT: &str = env!("RADIO_FX_COMMIT");
+pub const COMMIT: &str = env!("HZFX_COMMIT");
 /// Release followed: "latest" (main branch) or "experimental".
-pub const CHANNEL: &str = env!("RADIO_FX_CHANNEL");
+pub const CHANNEL: &str = env!("HZFX_CHANNEL");
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -155,7 +155,7 @@ fn parse_release(json: &str) -> Result<(String, String), &'static str> {
         .ok_or("Release has no commit number.")?;
     let url = v["assets"]
         .as_array()
-        .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("radio-fx.exe")))
+        .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("HzFX.exe")))
         .and_then(|a| a["browser_download_url"].as_str())
         .ok_or("Release has no Windows exe.")?;
     Ok((commit.trim().to_string(), url.to_string()))
@@ -168,13 +168,13 @@ mod imp {
     use std::path::PathBuf;
     use std::process::Command;
 
-    const API: &str = concat!("https://api.github.com/repos/0xlwd/radio-fx/releases/tags/", env!("RADIO_FX_CHANNEL"));
+    const API: &str = concat!("https://api.github.com/repos/0xlwd/radio-fx/releases/tags/", env!("HZFX_CHANNEL"));
     /// Keeps curl from opening a console.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
         let out = Command::new("curl.exe")
-            .args(["-sSL", "--fail", "--max-time", "60", "-H", "User-Agent: radio-fx"])
+            .args(["-sSL", "--fail", "--max-time", "60", "-H", "User-Agent: HzFX"])
             .args(args)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -216,7 +216,7 @@ mod imp {
 
     pub fn install(url: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let download = std::env::temp_dir().join("radio-fx-update.exe");
+        let download = std::env::temp_dir().join("hzfx-update.exe");
         let target = download.to_string_lossy().into_owned();
         curl(&["-o", &target, url])?;
         let size = std::fs::metadata(&download).map_err(|e| e.to_string())?.len();
@@ -280,7 +280,7 @@ mod imp {
 
         #[test]
         fn replaces_the_exe_and_keeps_it_if_the_copy_fails() {
-            let dir = std::env::temp_dir().join(format!("radio-fx-test-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("hzfx-test-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let (exe, new) = (dir.join("app.exe"), dir.join("new.exe"));
             std::fs::write(&exe, "un").unwrap();
@@ -311,9 +311,9 @@ mod tests {
     #[test]
     fn reads_release_json_and_picks_the_exe() {
         let json = r#"{"tag_name":"latest","body":"commit: abc123","assets":[
-            {"name":"radio-fx-macos.zip","browser_download_url":"https://example.com/radio-fx-macos.zip"},
-            {"name":"radio-fx.exe","browser_download_url":"https://example.com/radio-fx.exe"}]}"#;
-        assert_eq!(parse_release(json), Ok(("abc123".into(), "https://example.com/radio-fx.exe".into())));
+            {"name":"HzFX-macos.zip","browser_download_url":"https://example.com/HzFX-macos.zip"},
+            {"name":"HzFX.exe","browser_download_url":"https://example.com/HzFX.exe"}]}"#;
+        assert_eq!(parse_release(json), Ok(("abc123".into(), "https://example.com/HzFX.exe".into())));
         assert!(parse_release(r#"{"body":"rien"}"#).is_err());
     }
 }

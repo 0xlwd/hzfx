@@ -156,7 +156,7 @@ impl Core {
             core.start();
         }
         if fell_back {
-            core.status = "Direct capture closed the app last time, so Radio FX went back to the cable.".into();
+            core.status = "Direct capture closed the app last time, so HzFX went back to the cable.".into();
         }
         core
     }

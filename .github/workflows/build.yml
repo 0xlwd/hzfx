@@ -12,7 +12,7 @@ permissions:
 env:
   # Release published here and followed by the app's updates: "latest" for main,
   # "experimental" for the test branch (Spotify direct capture).
-  RADIO_FX_CHANNEL: ${{ github.ref_name == 'main' && 'latest' || 'experimental' }}
+  HZFX_CHANNEL: ${{ github.ref_name == 'main' && 'latest' || 'experimental' }}
 
 jobs:
   windows:
@@ -32,23 +32,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git tag -f "$RADIO_FX_CHANNEL"
-          git push -f origin "$RADIO_FX_CHANNEL"
-          if [ "$RADIO_FX_CHANNEL" = latest ]; then
-            title="Latest build"
+          git tag -f "$HZFX_CHANNEL"
+          git push -f origin "$HZFX_CHANNEL"
+          if [ "$HZFX_CHANNEL" = latest ]; then
+            title="HzFX (latest build)"
           else
-            title="Experimental: Spotify without VB-CABLE"
+            title="HzFX (experimental)"
           fi
-          gh release view "$RADIO_FX_CHANNEL" >/dev/null 2>&1 || \
-            gh release create "$RADIO_FX_CHANNEL" --title "$title" --notes "Automatic build." --prerelease
-          gh release upload "$RADIO_FX_CHANNEL" target/release/radio-fx.exe --clobber
+          gh release view "$HZFX_CHANNEL" >/dev/null 2>&1 || \
+            gh release create "$HZFX_CHANNEL" --title "$title" --notes "Automatic build." --prerelease
+          # The same exe under two names: versions from when the app was called
+          # Radio FX look for "radio-fx.exe" to update.
+          cp target/release/hzfx.exe HzFX.exe
+          cp target/release/hzfx.exe radio-fx.exe
+          gh release upload "$HZFX_CHANNEL" HzFX.exe radio-fx.exe --clobber
           # The commit in the notes lets the app know whether it is up to date.
-          gh release edit "$RADIO_FX_CHANNEL" --notes "commit: $GITHUB_SHA"
+          gh release edit "$HZFX_CHANNEL" --title "$title" --notes "commit: $GITHUB_SHA"
           # Test versions of the direct capture follow the "experimental"
           # release: the main build goes there too, so they move to "latest"
           # on their own at their next update.
-          if [ "$RADIO_FX_CHANNEL" = latest ] && gh release view experimental >/dev/null 2>&1; then
-            gh release upload experimental target/release/radio-fx.exe --clobber
+          if [ "$HZFX_CHANNEL" = latest ] && gh release view experimental >/dev/null 2>&1; then
+            gh release upload experimental HzFX.exe radio-fx.exe --clobber
             gh release edit experimental --notes "commit: $GITHUB_SHA"
           fi
 
@@ -69,4 +73,4 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload latest target/radio-fx-macos.zip --clobber
+        run: gh release upload latest target/HzFX-macos.zip --clobber

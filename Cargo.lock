@@ -1248,6 +1248,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hzfx"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "eframe",
+ "global-hotkey",
+ "image",
+ "libc",
+ "raw-window-handle",
+ "ringbuf",
+ "serde_json",
+ "tray-icon",
+ "window-vibrancy",
+ "windows",
+ "windows-core",
+ "windows-future",
+ "windows-sys 0.101.0",
+ "winreg",
+ "winresource",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2241,28 +2263,6 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
-name = "radio-fx"
-version = "0.1.0"
-dependencies = [
- "cpal",
- "eframe",
- "global-hotkey",
- "image",
- "libc",
- "raw-window-handle",
- "ringbuf",
- "serde_json",
- "tray-icon",
- "window-vibrancy",
- "windows",
- "windows-core",
- "windows-future",
- "windows-sys 0.101.0",
- "winreg",
- "winresource",
-]
 
 [[package]]
 name = "raw-window-handle"

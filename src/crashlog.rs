@@ -48,7 +48,7 @@ pub fn install() {
         default(info);
     }));
     forget_titles();
-    log(&format!("Radio FX started ({} {} build)", crate::updater::short_commit(), crate::updater::CHANNEL));
+    log(&format!("HzFX started ({} {} build)", crate::updater::short_commit(), crate::updater::CHANNEL));
     #[cfg(windows)]
     native::install();
 }

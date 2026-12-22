@@ -182,7 +182,7 @@ mod windows_impl {
     impl Platform {
         pub fn new(radio_on: bool) -> Result<Self, String> {
             install_event_handlers();
-            let open = MenuItem::new("Open Radio FX", true, None);
+            let open = MenuItem::new("Open HzFX", true, None);
             let radio_item = CheckMenuItem::new("Radio sound", true, radio_on, None);
             let quit = MenuItem::new("Quit", true, None);
             let menu = Menu::with_items(&[&open, &radio_item, &PredefinedMenuItem::separator(), &quit])
@@ -192,7 +192,7 @@ mod windows_impl {
             let icon = Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())?;
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("Radio FX")
+                .with_tooltip("HzFX")
                 .with_icon(icon)
                 .with_menu_on_left_click(false)
                 .build()
@@ -570,7 +570,7 @@ mod windows_impl {
                 let hwnd = CreateWindowExW(
                     WS_EX_TOOLWINDOW,
                     wide("STATIC").as_ptr(),
-                    wide("Radio FX").as_ptr(),
+                    wide("HzFX").as_ptr(),
                     WS_POPUP,
                     0,
                     0,

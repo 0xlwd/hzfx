@@ -105,7 +105,7 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
 
 fn curl(args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    cmd.args(["-sS", "--fail", "--max-time", "10", "-H", "User-Agent: Radio FX v0.1 (https://github.com/0xlwd/radio-fx)"])
+    cmd.args(["-sS", "--fail", "--max-time", "10", "-H", "User-Agent: HzFX v0.1 (https://github.com/0xlwd/radio-fx)"])
         .args(args);
     #[cfg(windows)]
     {

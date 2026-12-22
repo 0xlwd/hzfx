@@ -855,7 +855,7 @@ pub fn restorer_main() {
         match restorer_step(crate::platform::main_instance_running(), started.elapsed()) {
             RestorerStep::Wait => std::thread::sleep(Duration::from_millis(200)),
             RestorerStep::Stop => {
-                log("restorer: Radio FX is running, it takes over");
+                log("restorer: HzFX is running, it takes over");
                 break;
             }
             RestorerStep::Restore => {

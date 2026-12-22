@@ -1,33 +1,33 @@
-# Radio FX
+# HzFX
 
-A small Windows and Mac app, written in Rust, that gives an **FM radio sound** to whatever Spotify (or any other app) is playing.
+**FM, AM and vintage radio sound for Spotify and other music apps.** A small Windows and Mac app, written in Rust. Formerly Radio FX.
 
-<p align="center"><img src="docs/screenshot.png" width="620" alt="Radio FX window: current song on a vinyl, spectrum, preset tiles, tone and dynamics knobs, gain reduction and volume"></p>
+<p align="center"><img src="docs/screenshot.png" width="620" alt="HzFX window: current song on a vinyl, spectrum, preset tiles, tone and dynamics knobs, gain reduction and volume"></p>
 
-Spotify doesn't give access to its audio stream. So Radio FX processes the sound **after** Spotify. On Windows it captures Spotify's sound directly; on Mac, Spotify plays into a virtual audio cable that Radio FX reads.
+Spotify doesn't give access to its audio stream. So HzFX processes the sound **after** Spotify. On Windows it captures Spotify's sound directly; on Mac, Spotify plays into a virtual audio cable that HzFX reads.
 
 ```
-Windows:  Spotify ──► Radio FX (direct capture) ──► Headphones / speakers
-Mac:      Spotify ──► BlackHole ──► Radio FX ──► Headphones / speakers
+Windows:  Spotify ──► HzFX (direct capture) ──► Headphones / speakers
+Mac:      Spotify ──► BlackHole ──► HzFX ──► Headphones / speakers
 ```
 
 ## Install on Windows
 
-1. Download `radio-fx.exe` from the **latest** release and run it. Nothing else to install (Windows 10 version 2004 or newer).
+1. Download `HzFX.exe` from the **latest** release and run it. Nothing else to install (Windows 10 version 2004 or newer).
 2. Play a song in Spotify. The input in **Settings** is **Spotify (direct)**.
 
-Other music apps work too: Deezer, Apple Music, iTunes, TIDAL, Amazon Music, Qobuz, YouTube Music (desktop app), Media Player, foobar2000, MusicBee, AIMP, Winamp and VLC. They show up in **Settings > Input** while they run (**Refresh the list** if needed). Only the chosen app goes through Radio FX; everything else on the PC plays as usual. The title and artwork also come from that app only: a video in the browser shows **Nothing playing**. Some apps (Spotify) have an unreadable media ID, so Radio FX recognizes it the first time the app plays while it's the only player.
+Other music apps work too: Deezer, Apple Music, iTunes, TIDAL, Amazon Music, Qobuz, YouTube Music (desktop app), Media Player, foobar2000, MusicBee, AIMP, Winamp and VLC. They show up in **Settings > Input** while they run (**Refresh the list** if needed). Only the chosen app goes through HzFX; everything else on the PC plays as usual. The title and artwork also come from that app only: a video in the browser shows **Nothing playing**. Some apps (Spotify) have an unreadable media ID, so HzFX recognizes it the first time the app plays while it's the only player.
 
-**How the direct capture works** (with Spotify as the example). Windows can capture one app's sound, but only *after* its volume in the mixer, and Spotify keeps playing in your headphones too. So Radio FX lowers Spotify by 60 dB through its per-channel levels in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which Radio FX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. Spotify's levels come back when Spotify closes, when you quit Radio FX or switch to a cable, and at the next launch after a crash. If Radio FX quits while Spotify is closed, a small hidden helper waits for Spotify to restore them.
+**How the direct capture works** (with Spotify as the example). Windows can capture one app's sound, but only *after* its volume in the mixer, and Spotify keeps playing in your headphones too. So HzFX lowers Spotify by 60 dB through its per-channel levels in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which HzFX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. Spotify's levels come back when Spotify closes, when you quit HzFX or switch to a cable, and at the next launch after a crash. If HzFX quits while Spotify is closed, a small hidden helper waits for Spotify to restore them.
 
-**With a virtual cable instead (optional).** Install [VB-CABLE](https://vb-audio.com/Cable/), set Spotify's output to **CABLE Input** in **Windows Settings > System > Sound > Volume mixer**, then pick **CABLE Output** as the input in Radio FX. The cable and the output can run at different sample rates: Radio FX converts between them.
+**With a virtual cable instead (optional).** Install [VB-CABLE](https://vb-audio.com/Cable/), set Spotify's output to **CABLE Input** in **Windows Settings > System > Sound > Volume mixer**, then pick **CABLE Output** as the input in HzFX. The cable and the output can run at different sample rates: HzFX converts between them.
 
 ## Install on Mac
 
 1. Install **BlackHole 2ch** (free): `brew install blackhole-2ch`, or from [existential.audio/blackhole](https://existential.audio/blackhole/).
-2. In **System Settings > Sound > Output**, pick **BlackHole 2ch**. macOS can't route a single app, so all the Mac's sound goes through Radio FX.
-3. Download `radio-fx-macos.zip` from the release, unzip it and drag **Radio FX** to Applications.
-4. The app isn't signed with an Apple developer account. On first launch, **right-click > Open**, or run `xattr -dr com.apple.quarantine "/Applications/Radio FX.app"`.
+2. In **System Settings > Sound > Output**, pick **BlackHole 2ch**. macOS can't route a single app, so all the Mac's sound goes through HzFX.
+3. Download `HzFX-macos.zip` from the release, unzip it and drag **HzFX** to Applications.
+4. The app isn't signed with an Apple developer account. On first launch, **right-click > Open**, or run `xattr -dr com.apple.quarantine "/Applications/HzFX.app"`.
 5. Allow **microphone** access (that's what macOS calls reading from BlackHole) and control of **Spotify** (for the current song).
 6. In the app's **Settings** tab, check that the output is your headphones or speakers.
 
@@ -35,13 +35,13 @@ Mac limits: the volume keys don't control BlackHole (set the volume in Spotify o
 
 ## Download
 
-Every push to `main` builds the app on GitHub Actions and updates the **latest** release (the repo's **Releases** tab): `radio-fx.exe` for Windows, `radio-fx-macos.zip` for Mac.
+Every push to `main` builds the app on GitHub Actions and updates the **latest** release (the repo's **Releases** tab): `HzFX.exe` for Windows, `HzFX-macos.zip` for Mac.
 
 To build it yourself:
 
 ```sh
 cargo build --release
-# → target/release/radio-fx.exe
+# → target/release/hzfx.exe
 ```
 
 ## The processing
@@ -72,7 +72,7 @@ In the side panel:
 
 Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). On each tile, the taller and more even the bars, the more compressed the sound. Turning a knob switches to **Custom**, the last tile: your own settings stay there, so you can try a preset and come back to them. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
 
-Three stations, next to the title of the Processing card:
+Three stations, at the top right of the presets:
 
 | Station | Sound |
 |---|---|
@@ -89,7 +89,7 @@ Three stations, next to the title of the Processing card:
 
 It's saved per output, so it can stay on for headphones and off for speakers.
 
-**Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and the music app's own slider, and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
+**Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. HzFX reads the Windows volume and the music app's own slider, and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
 
 Drag the knobs up and down. Hover over one to see what it does. **Shift** gives fine control, and a **double-click** goes back to the preset value.
 
@@ -104,16 +104,16 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - Shortcuts in the window: **Space** plays or pauses, **←** and **→** change song, **O** switches between Original and Radio.
 - **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
 - The **Test** tab runs a **blind test**: 5 rounds where A and B are the original and the radio sound in random order, at matched volume.
-- Radio FX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
-- If a device is unplugged, Radio FX **reconnects on its own** when it comes back.
+- HzFX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
+- If a device is unplugged, HzFX **reconnects on its own** when it comes back.
 - The **current song** (title, artist, artwork) shows with previous / play / next buttons. This comes from the Windows media API, so there's no need for the Spotify API. The spectrum glow takes the artwork's color.
 - **Compact mode** (the button next to minimize) turns the window into a small always-on-top bar with the artwork, playback buttons, progress and spectrum. Double-click it to go back to the full window.
 - Pick the **accent color** in **Settings**.
-- **Closing the window** keeps Radio FX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click for the menu.
+- **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click for the menu.
 - **Ctrl + Alt + R** switches between Original and Radio, even with the window closed.
 - Hovering the taskbar icon shows **previous / play / next** buttons under the window preview (Windows).
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
-- Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac).
+- Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac). The folder keeps the former name, so existing settings still work.
 - Running the exe while it's already running just reopens the window.
 - **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button. The version you had before is kept (about 9 MB in `%APPDATA%\RadioFX`), so you can go back to it from **Settings > Version**.
 
@@ -163,7 +163,7 @@ The only `unsafe` blocks are system calls in `platform.rs` (single instance, tra
 
 A diagnostic log, `radio-fx.log`, sits next to the settings: direct capture steps, the followed media player, panics and native crashes.
 
-`RADIO_FX_DEMO=1` animates the meters without audio, which helps when working on the interface.
+`HZFX_DEMO=1` animates the meters without audio, which helps when working on the interface.
 
 ## License
 

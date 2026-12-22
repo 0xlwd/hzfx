@@ -919,7 +919,7 @@ impl<'a> RadioApp<'a> {
         set_accent_now(ACCENTS[core.accent % ACCENTS.len()].1);
         let mut s = core.settings;
         let knob_shown = std::array::from_fn(|i| *(KNOBS[i].field)(&mut s));
-        let demo = std::env::var_os("RADIO_FX_DEMO").is_some();
+        let demo = std::env::var_os("HZFX_DEMO").is_some();
         let art = demo.then(|| {
             let (rgba, n) = demo_artwork();
             let image = egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba);
@@ -969,7 +969,7 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Demo mode (RADIO_FX_DEMO): animates the meters without audio.
+    /// Demo mode (HZFX_DEMO): animates the meters without audio.
     fn feed_demo_meters(&self) {
         let m = &self.core.meters;
         let t = self.time;
@@ -1363,7 +1363,7 @@ impl<'a> RadioApp<'a> {
                 accent(),
             );
         }
-        p.text(Pos2::new(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, "radio fx", FontId::proportional(22.0), TEXT);
+        let name = p.text(Pos2::new(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, "HzFX", FontId::proportional(22.0), TEXT);
 
         // Status pill.
         let running = self.core.running();
@@ -1379,7 +1379,7 @@ impl<'a> RadioApp<'a> {
         };
         let galley = p.layout_no_wrap(label, FontId::proportional(12.5), TEXT);
         let pill = Rect::from_min_size(
-            Pos2::new(rect.left() + 150.0, rect.center().y - 13.0),
+            Pos2::new(name.right() + 16.0, rect.center().y - 13.0),
             Vec2::new(galley.size().x + 40.0, 26.0),
         );
         p.rect_filled(pill, CornerRadius::same(13), SURFACE);
@@ -1447,7 +1447,7 @@ impl<'a> RadioApp<'a> {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         let close_hint = if platform::SUPPORTS_TRAY && self.core.platform.is_some() {
-            "Close (Radio FX keeps running in the system tray)"
+            "Close (HzFX keeps running in the system tray)"
         } else {
             "Close"
         };
@@ -1809,7 +1809,7 @@ impl<'a> RadioApp<'a> {
         let now = self.now_playing();
         let (title, artist) = match &now {
             Some((t, a, _)) => (t.clone(), a.clone()),
-            None => ("radio fx".to_string(), if self.core.running() { "Live".to_string() } else { "Stopped".to_string() }),
+            None => ("HzFX".to_string(), if self.core.running() { "Live".to_string() } else { "Stopped".to_string() }),
         };
         let p = ui.painter();
         text_ellipsis(p, Pos2::new(tx, inner.top() + 4.0), &title, 13.5, TEXT, tw);

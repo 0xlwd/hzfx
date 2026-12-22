@@ -578,7 +578,7 @@ impl RadioApp<'_> {
             note(
                 ui,
                 &format!(
-                    "Radio FX captures {app} directly, without a virtual cable. It lowers {app} by 60 dB \
+                    "HzFX captures {app} directly, without a virtual cable. It lowers {app} by 60 dB \
                      in the Windows mixer (inaudible) and compensates in the capture. Other music apps \
                      show up in the list while they run (Refresh the list)."
                 ),
@@ -620,7 +620,7 @@ impl RadioApp<'_> {
         note(
             ui,
             "−16 LUFS is the usual streaming level. Higher means louder and more compressed. \
-             Radio FX remembers the level of each song, so the next play starts at the right volume.",
+             HzFX remembers the level of each song, so the next play starts at the right volume.",
         );
 
         ui.add_space(6.0);
@@ -633,7 +633,7 @@ impl RadioApp<'_> {
             ui.label(egui::RichText::new("Auto loudness").color(TEXT));
         });
         if cfg!(windows) {
-            note(ui, "At low volume, your ears lose bass and treble. Radio FX brings them back based on the Windows and music app volumes.");
+            note(ui, "At low volume, your ears lose bass and treble. HzFX brings them back based on the Windows and music app volumes.");
             if self.core.settings.loudness {
                 let app = crate::params::app_volume().max(0.01);
                 let volume = self.core.params.system_volume_db.get() + 20.0 * app.log10();
@@ -692,7 +692,7 @@ impl RadioApp<'_> {
                 ui.label(egui::RichText::new("Launch with Windows").color(TEXT));
             });
             note(ui, &format!(
-                "{} switches between Original and Radio. Closing the window keeps Radio FX running in the system tray.",
+                "{} switches between Original and Radio. Closing the window keeps HzFX running in the system tray.",
                 platform::HOTKEY_LABEL
             ));
         }
@@ -719,7 +719,7 @@ impl RadioApp<'_> {
         {
             self.core.updater.go_back();
         }
-        if pill_button(ui, "Quit Radio FX", 150.0, false).clicked() {
+        if pill_button(ui, "Quit HzFX", 150.0, false).clicked() {
             self.core.quit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }

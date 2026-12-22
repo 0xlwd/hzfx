@@ -166,7 +166,8 @@ pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// Settings (and log) folder.
+/// Settings (and log) folder. It keeps the app's former name (Radio FX), so nobody
+/// loses their settings.
 pub fn dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("APPDATA")?;
@@ -265,7 +266,7 @@ impl Config {
     pub fn serialize(&self) -> String {
         let s = &self.settings;
         format!(
-            "# Radio FX settings\n\
+            "# HzFX settings\n\
              radio_on = {}\nagc = {}\ndrive_db = {}\nbass_db = {}\ntreble_db = {}\n\
              compression = {}\nclip = {}\nwidth = {}\nbass_boost = {}\nbrilliance = {}\nout_db = {}\n\
              input = {}\noutput = {}\naccent = {}\n",

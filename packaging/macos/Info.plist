@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Radio FX</string>
+    <string>HzFX</string>
     <key>CFBundleDisplayName</key>
-    <string>Radio FX</string>
+    <string>HzFX</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.0xlwd.radiofx</string>
     <key>CFBundleExecutable</key>
-    <string>radio-fx</string>
+    <string>hzfx</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
@@ -23,8 +23,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Radio FX reads the BlackHole audio to apply the radio processing.</string>
+    <string>HzFX reads the BlackHole audio to apply the radio processing.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Radio FX reads the current song in Spotify and controls playback.</string>
+    <string>HzFX reads the current song in Spotify and controls playback.</string>
 </dict>
 </plist>

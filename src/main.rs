@@ -27,7 +27,7 @@ fn native_options() -> eframe::NativeOptions {
     let (rgba, size) = icon::rgba(64);
     eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Radio FX")
+            .with_title("HzFX")
             .with_icon(Arc::new(eframe::egui::IconData { rgba, width: size, height: size }))
             .with_inner_size([720.0, 798.0])
             .with_min_inner_size([720.0, 480.0])
@@ -82,7 +82,7 @@ fn main() {
     loop {
         if show {
             let result = eframe::run_native(
-                "Radio FX",
+                "HzFX",
                 native_options(),
                 Box::new(|cc| Ok(Box::new(ui::RadioApp::new(cc, &mut core)))),
             );
