@@ -340,8 +340,9 @@ impl RadioChain {
     /// vrai niveau du morceau, et on le réapplique à la sortie. C'est le même gain
     /// des deux côtés : le son entendu suit le curseur tout de suite.
     pub fn set_app_volume(&mut self, volume: f32) {
-        // Sous 1 %, inutile de remonter un signal quasi muet : il le reste.
-        self.app_target = volume.clamp(0.01, 1.0);
+        // Le curseur de Spotify n'est pas linéaire : à 15 ou 20 %, le volume réel
+        // est déjà sous 1 %. En dessous de 0,1 %, le son est quasi muet et le reste.
+        self.app_target = volume.clamp(0.001, 1.0);
     }
 
     fn apply_snapshot(&mut self, s: Snapshot) {
@@ -794,6 +795,9 @@ mod tests {
         let (later, agc_low) = run(0.2, 10.0);
         assert!((soon / full - 0.2).abs() < 0.02 && (later / full - 0.2).abs() < 0.02, "{} puis {}", soon / full, later / full);
         assert!((agc - agc_low).abs() < 0.3, "auto volume : {agc} puis {agc_low}");
+        // Curseur très bas (Spotify vers 15 %) : pareil.
+        let (tiny, agc_tiny) = run(0.004, 10.0);
+        assert!((tiny / full / 0.004 - 1.0).abs() < 0.05 && (agc - agc_tiny).abs() < 0.3, "{} et {agc_tiny} dB", tiny / full);
         let (back, _) = run(1.0, 0.1);
         assert!((back / full - 1.0).abs() < 0.1, "remonté : {}", back / full);
     }
