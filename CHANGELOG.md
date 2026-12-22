@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-22)
+
+- Fixed: the app didn't notice that Scoop had installed it, so its own **Update** button could get in the way.
+
 ## 1.0.1 (2026-12-22)
 
 - HzFX can be installed with [Scoop](https://scoop.sh). In that case, updates go through Scoop: the app tells you when there is one.

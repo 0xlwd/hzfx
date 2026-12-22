@@ -50,10 +50,13 @@ fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> 
         .then(|| if is_commit { id[..7].to_string() } else { id.to_string() })
 }
 
-/// Scoop leaves these two files next to the apps it installs.
+/// Scoop leaves two files next to the apps it installs. Their names had no "scoop-" in
+/// its older versions.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn installed_by_scoop(folder: &std::path::Path) -> bool {
-    ["manifest.json", "install.json"].iter().all(|f| folder.join(f).is_file())
+    ["manifest.json", "install.json"]
+        .iter()
+        .all(|f| folder.join(format!("scoop-{f}")).is_file() || folder.join(f).is_file())
 }
 
 /// "1.2.3" or "v1.2.3" → (1, 2, 3).
@@ -346,10 +349,14 @@ mod tests {
     fn recognizes_a_scoop_install() {
         let dir = std::env::temp_dir().join(format!("hzfx-scoop-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("manifest.json"), "{}").unwrap();
-        assert!(!installed_by_scoop(&dir));
-        std::fs::write(dir.join("install.json"), "{}").unwrap();
-        assert!(installed_by_scoop(&dir));
+        for (manifest, install) in [("scoop-manifest.json", "scoop-install.json"), ("manifest.json", "install.json")] {
+            std::fs::write(dir.join(manifest), "{}").unwrap();
+            assert!(!installed_by_scoop(&dir));
+            std::fs::write(dir.join(install), "{}").unwrap();
+            assert!(installed_by_scoop(&dir));
+            std::fs::remove_file(dir.join(manifest)).unwrap();
+            std::fs::remove_file(dir.join(install)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

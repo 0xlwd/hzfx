@@ -84,7 +84,7 @@ jobs:
           scoop install "$PWD\bucket\hzfx.json"
           $app = "$HOME\scoop\apps\hzfx\current"
           # The app looks for the two .json files to know that Scoop installed it.
-          foreach ($file in 'HzFX.exe', 'manifest.json', 'install.json') {
+          foreach ($file in 'HzFX.exe', 'scoop-manifest.json', 'scoop-install.json') {
             if (-not (Test-Path "$app\$file")) { throw "$file is missing" }
           }
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
