@@ -86,7 +86,7 @@ pub struct Config {
     pub profiles: Vec<OutputProfile>,
     /// Réglages à remettre à la fin de la nuit (preset Night automatique).
     pub night_restore: Option<Tone>,
-    /// Derniers réglages perso (station « Custom » du cadran).
+    /// Derniers réglages perso (preset « Custom »).
     pub custom_tone: Option<Tone>,
     /// Capture directe d'une app de musique au lieu du câble virtuel.
     pub direct_capture: bool,

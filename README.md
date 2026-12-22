@@ -2,7 +2,7 @@
 
 A small Windows and Mac app, written in Rust, that gives an **FM radio sound** to whatever Spotify (or any other app) is playing.
 
-<p align="center"><img src="docs/screenshot.png" width="620" alt="Radio FX window: current song on a vinyl, spectrum, FM dial with presets, sound knobs and gain reduction"></p>
+<p align="center"><img src="docs/screenshot.png" width="620" alt="Radio FX window: current song on a vinyl, spectrum, preset tiles, tone and dynamics knobs, gain reduction and volume"></p>
 
 Spotify doesn't give access to its audio stream. So Radio FX processes the sound **after** Spotify. On Windows it captures Spotify's sound directly; on Mac, Spotify plays into a virtual audio cable that Radio FX reads.
 
@@ -52,7 +52,7 @@ cargo build --release
 | EQ | Low shelf (110 Hz), low-mid dip (350 Hz), high shelf (6 kHz) |
 | Auto volume (AGC) | Slowly brings every song to the same level, measured like the ear hears it (K-weighting). With direct capture, the level of each song is remembered, so the next play starts right (kept on your PC, as fingerprints, not titles) |
 | Drive | Pushes the signal into the compression |
-| Bass+ | Adds bass harmonics, so you hear the bass even on small headphones |
+| Punch | Adds bass harmonics, so you hear the bass even on small headphones |
 | Air | Exciter: adds harmonics in the highs |
 | 5-band compression | Splits at 120 Hz, 400 Hz, 2 kHz and 6 kHz, and compresses each band on its own |
 | Stereo width | Mid/side processing. Everything below 120 Hz goes mono |
@@ -70,7 +70,7 @@ In the side panel:
 
 **Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 
-Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). They sit on an **FM dial**: click a station or drag the needle, it snaps to the nearest one. Turning a knob moves the needle to **Custom**, the last station: your own settings stay there, so you can try a preset and come back to them. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
+Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). On each tile, the taller and more even the bars, the more compressed the sound. Turning a knob switches to **Custom**, the last tile: your own settings stay there, so you can try a preset and come back to them. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
 
 Three stations, next to the title of the Processing card:
 
@@ -91,7 +91,7 @@ It's saved per output, so it can stay on for headphones and off for speakers.
 
 **Auto loudness** (Windows, in Settings): at low volume, your ears lose bass and treble. Radio FX reads the Windows volume and the music app's own slider, and brings them back, more as the volume goes down (up to +9 dB of bass and +4 dB of treble).
 
-Drag the knobs up and down. **Shift** gives fine control, and a **double-click** goes back to the preset value.
+Drag the knobs up and down. Hover over one to see what it does. **Shift** gives fine control, and a **double-click** goes back to the preset value.
 
 ## Daily use
 
@@ -101,7 +101,6 @@ Drag the knobs up and down. **Shift** gives fine control, and a **double-click**
 - The **progress bar** under the title lets you seek in the song (click or drag).
 - The artwork is the label of a **spinning vinyl**, which slows down and stops on pause.
 - The window background slowly takes the **colors of the artwork**.
-- Values (dB, %, LUFS, time) use an **LCD segment display** font, like a car radio.
 - Shortcuts in the window: **Space** plays or pauses, **←** and **→** change song, **O** switches between Original and Radio.
 - **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
 - The **Test** tab runs a **blind test**: 5 rounds where A and B are the original and the radio sound in random order, at matched volume.
@@ -132,6 +131,7 @@ src/
 ├── state.rs       State that outlives the window (engine, settings, devices)
 ├── ui/            Hand-drawn egui interface, animations
 │   ├── mod.rs         Window, main column, compact mode, fonts
+│   ├── presets.rs     Preset tiles and station type
 │   ├── panel.rs       Tabbed side panel
 │   ├── eq_graph.rs    Frequency graph and EQ points
 │   └── visualizer.rs  Fullscreen visualizer
@@ -169,4 +169,4 @@ A diagnostic log, `radio-fx.log`, sits next to the settings: direct capture step
 
 MIT, see [LICENSE](LICENSE).
 
-Fonts: [Space Grotesk](https://github.com/floriankarsten/space-grotesk), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [DSEG](https://github.com/keshikan/DSEG), all under the SIL Open Font License (`assets/fonts/`).
+Fonts: [Space Grotesk](https://github.com/floriankarsten/space-grotesk), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and [Oxanium](https://github.com/sevmeyer/oxanium), all under the SIL Open Font License (`assets/fonts/`).

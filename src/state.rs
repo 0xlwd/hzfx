@@ -61,7 +61,7 @@ pub struct Core {
     /// Preset Night automatique : réglages à remettre le matin, état actuel
     /// (None = pas encore décidé depuis le lancement) et dernière vérification.
     night_restore: Option<Tone>,
-    /// Derniers réglages perso, pour la station « Custom » du cadran.
+    /// Derniers réglages perso, pour le preset « Custom ».
     pub custom_tone: Option<Tone>,
     night_active: Option<bool>,
     night_check: Option<Instant>,

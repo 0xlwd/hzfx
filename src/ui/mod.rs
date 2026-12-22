@@ -6,6 +6,7 @@
 
 mod eq_graph;
 mod panel;
+mod presets;
 mod vinyl;
 mod visualizer;
 
@@ -35,7 +36,7 @@ const SURFACE: Color32 = Color32::from_rgb(0x1f, 0x22, 0x26);
 const TRACK: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
 const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
 const MUTED: Color32 = Color32::from_rgb(0x84, 0x8b, 0x95);
-/// Chiffres (LCD) : plus clairs que les libellés, ce sont eux qu'on lit.
+/// Chiffres : plus clairs que les libellés, ce sont eux qu'on lit.
 const VALUE: Color32 = Color32::from_rgb(0xc2, 0xc8, 0xd0);
 const ON_ACCENT: Color32 = Color32::from_rgb(0x12, 0x14, 0x10);
 const WARM: Color32 = Color32::from_rgb(0xff, 0xa9, 0x3d);
@@ -99,6 +100,8 @@ fn inset_fill() -> Color32 {
 
 const RADIUS: u8 = 14;
 const PAD: f32 = 16.0;
+/// Taille des chiffres par rapport à la taille demandée (celle de l'unité).
+const NUMBER_SCALE: f32 = 1.4;
 const MAIN_W: f32 = 720.0;
 const PANEL_W: f32 = 460.0;
 /// Hauteur ajustée pour que la dernière carte finisse à 20 px du bas.
@@ -167,106 +170,33 @@ fn mono(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: 
     p.text(pos, align, s, FontId::monospace(size), color);
 }
 
-/// Valeur façon afficheur à cristaux liquides (DSEG7, 7 segments) : les chiffres en
-/// segments, avec les segments éteints très pâles derrière, comme sur un
-/// autoradio. Les unités (dB, %, LUFS, « / ») restent en JetBrains Mono pour
-/// rester lisibles.
-fn lcd(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
-    lcd_on(p, pos, align, s, size, color, None);
-}
-
-/// Comme `lcd`, sur un fond plein (pour passer devant des graduations).
-fn lcd_on(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32, bg: Option<Color32>) {
-    enum Piece {
-        /// Chiffres en segments, avec leur « fantôme » (segments éteints).
-        Seg(std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>),
-        /// Point décimal : dessiné à la main, celui de la police est trop petit.
-        Dot,
-        Text(std::sync::Arc<egui::Galley>),
-    }
-    let s = s.replace('\u{2212}', "-");
-    let seg = FontId::new(size, egui::FontFamily::Name("lcd".into()));
-    let txt = FontId::monospace(size * 0.82);
-    let dot_w = size * 0.3;
-    let gap = size * 0.18;
-
-    // Découpe : chiffres (et « - », « : ») / point / texte (unités, « + », « / »).
-    let mut pieces: Vec<Piece> = Vec::new();
-    let mut run = String::new();
-    let mut run_is_seg = true;
-    let flush = |run: &mut String, is_seg: bool, pieces: &mut Vec<Piece>| {
-        let t = run.trim();
-        if !t.is_empty() {
-            if is_seg {
-                let ghost: String = t.chars().map(|c| if c == ':' { c } else { '8' }).collect();
-                pieces.push(Piece::Seg(
-                    p.layout_no_wrap(t.to_owned(), seg.clone(), color),
-                    p.layout_no_wrap(ghost, seg.clone(), color.gamma_multiply(0.06)),
-                ));
-            } else {
-                pieces.push(Piece::Text(p.layout_no_wrap(t.to_owned(), txt.clone(), color.gamma_multiply(0.75))));
-            }
-        }
-        run.clear();
-    };
-    for c in s.chars() {
-        if c == '.' {
-            flush(&mut run, run_is_seg, &mut pieces);
-            pieces.push(Piece::Dot);
-            continue;
-        }
-        let is_seg = c.is_ascii_digit() || matches!(c, '-' | ':');
-        if c != ' ' && is_seg != run_is_seg {
-            flush(&mut run, run_is_seg, &mut pieces);
-            run_is_seg = is_seg;
-        }
-        run.push(c);
-    }
-    flush(&mut run, run_is_seg, &mut pieces);
-    if pieces.is_empty() {
-        return;
-    }
-
-    // Un espace seulement entre texte et segments.
-    let is_text = |p: &Piece| matches!(p, Piece::Text(_));
-    let width_of = |p: &Piece| match p {
-        Piece::Seg(g, _) | Piece::Text(g) => g.size().x,
-        Piece::Dot => dot_w,
-    };
-    let spacing = |i: usize| if i > 0 && is_text(&pieces[i]) != is_text(&pieces[i - 1]) { gap } else { 0.0 };
-    let width: f32 = (0..pieces.len()).map(|i| width_of(&pieces[i]) + spacing(i)).sum();
-    let height = pieces
-        .iter()
-        .map(|p| match p {
-            Piece::Seg(g, _) | Piece::Text(g) => g.size().y,
-            Piece::Dot => 0.0,
-        })
-        .fold(0.0, f32::max);
-    let rect = align.anchor_size(pos, Vec2::new(width, height));
-    if let Some(bg) = bg {
-        p.rect_filled(rect.expand2(Vec2::new(3.0, 1.0)), CornerRadius::same(3), bg);
-    }
-    // Bas des chiffres : la police n'a pas de jambage, ils touchent la ligne de base.
-    let digit_bottom = rect.center().y + size * 0.36;
+/// Valeur : de gros chiffres et une petite unité. Tous les chiffres ont la même
+/// largeur, pour que la valeur ne tremble pas quand elle change.
+fn number(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
+    // Le vrai signe moins : aussi large que le « + ».
+    let s = s.replace('-', "\u{2212}");
+    let digits = FontId::new(size * NUMBER_SCALE, egui::FontFamily::Name("number".into()));
+    let unit = FontId::proportional(size * 0.95);
+    let split = s.find(|c: char| !(c.is_ascii_digit() || "+\u{2212}.:∞ ".contains(c))).unwrap_or(s.len());
+    let (value, suffix) = (s[..split].trim(), s[split..].trim());
+    let glyph = |c: char| p.layout_no_wrap(c.to_string(), digits.clone(), color);
+    let cell = ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max);
+    let parts: Vec<_> = value.chars().map(|c| (c, glyph(c))).map(|(c, g)| (if c.is_ascii_digit() { cell } else { g.size().x }, g)).collect();
+    let suffix = (!suffix.is_empty()).then(|| p.layout_no_wrap(suffix.to_owned(), unit, color.gamma_multiply(0.7)));
+    let gap = size * 0.25;
+    let width = parts.iter().map(|(w, _)| w).sum::<f32>() + suffix.as_ref().map_or(0.0, |g| g.size().x + gap);
+    // Centré sur la hauteur des chiffres, tout posé sur la même ligne de base.
+    let cap = 0.7 * size * NUMBER_SCALE;
+    let rect = align.anchor_size(pos, Vec2::new(width, cap + if align.y() == egui::Align::Min { 6.0 } else { 0.0 }));
+    let baseline = rect.center().y + cap / 2.0;
+    let ascent = |g: &egui::Galley| g.rows.first().and_then(|r| r.row.glyphs.first()).map_or(0.0, |g| g.pos.y);
     let mut x = rect.left();
-    for (i, piece) in pieces.iter().enumerate() {
-        x += spacing(i);
-        match piece {
-            Piece::Seg(g, ghost) => {
-                let top = rect.center().y - g.size().y / 2.0;
-                p.galley(Pos2::new(x + g.size().x - ghost.size().x, top), ghost.clone(), Color32::PLACEHOLDER);
-                p.galley(Pos2::new(x, top), g.clone(), Color32::PLACEHOLDER);
-            }
-            Piece::Text(g) => {
-                p.galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g.clone(), Color32::PLACEHOLDER);
-            }
-            Piece::Dot => {
-                let d = (size * 0.16).max(1.5);
-                let c = Pos2::new(x + dot_w / 2.0, digit_bottom - d / 2.0);
-                p.rect_filled(Rect::from_center_size(c, Vec2::splat(d)), CornerRadius::ZERO, color);
-            }
-        }
-        x += width_of(piece);
+    for (w, g) in parts {
+        p.galley(Pos2::new(x + (w - g.size().x) / 2.0, baseline - ascent(&g)), g, color);
+        x += w;
+    }
+    if let Some(g) = suffix {
+        p.galley(Pos2::new(x + gap, baseline - ascent(&g)), g, color);
     }
 }
 
@@ -456,97 +386,6 @@ fn pressed_rect(rect: Rect, press: f32, amount: f32) -> Rect {
 /// Un clic, même si la souris a un peu bougé ou si le bouton a été tenu longtemps.
 fn activated(r: &egui::Response) -> bool {
     r.clicked() || (r.drag_stopped() && r.contains_pointer())
-}
-
-/// Fréquences des presets sur le cadran FM (MHz).
-const DIAL_STATIONS: [f32; 5] = [89.6, 93.8, 98.0, 102.2, 106.4];
-const DIAL_BAND: (f32, f32) = (87.5, 108.0);
-
-/// Cadran FM : une réglette de 87,5 à 108 MHz, une station par preset et une
-/// aiguille qui glisse de l'une à l'autre. Clic sur une station, ou glisser
-/// l'aiguille : elle se cale sur la station la plus proche. La dernière station,
-/// « Custom » (les réglages perso), est grisée tant qu'il n'y en a pas (`enabled`).
-fn fm_dial(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], enabled: &[bool], selected: Option<usize>) -> Option<usize> {
-    let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
-    let ctx = ui.ctx().clone();
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(8), SURFACE);
-
-    let scale = rect.shrink2(Vec2::new(16.0, 0.0));
-    let x_of = |mhz: f32| lerp(scale.left(), scale.right(), (mhz - DIAL_BAND.0) / (DIAL_BAND.1 - DIAL_BAND.0));
-    let mhz_of = |x: f32| lerp(DIAL_BAND.0, DIAL_BAND.1, ((x - scale.left()) / scale.width()).clamp(0.0, 1.0));
-    let n = labels.len().min(DIAL_STATIONS.len());
-    let usable = |i: usize| enabled.get(i).copied().unwrap_or(true);
-    let nearest = |x: f32| (0..n).filter(|&i| usable(i)).min_by(|&a, &b| (x_of(DIAL_STATIONS[a]) - x).abs().total_cmp(&(x_of(DIAL_STATIONS[b]) - x).abs()));
-
-    // Graduations : tous les 0,5 MHz, plus hautes tous les 2 MHz.
-    let mut f = 88.0;
-    while f <= DIAL_BAND.1 + 0.01 {
-        let major = (f - 88.0).rem_euclid(2.0) < 0.01;
-        let h = if major { 6.0 } else { 3.0 };
-        let x = x_of(f);
-        p.line_segment([Pos2::new(x, rect.bottom() - 4.0 - h), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(1.0, MUTED.gamma_multiply(if major { 0.55 } else { 0.3 })));
-        f += 0.5;
-    }
-
-    // Stations : le nom au-dessus de sa fréquence.
-    let hovered = response.hover_pos().filter(|_| !response.dragged()).and_then(|pos| nearest(pos.x));
-    for i in 0..n {
-        let color = if selected == Some(i) {
-            TEXT
-        } else if !usable(i) {
-            MUTED.gamma_multiply(0.4)
-        } else if hovered == Some(i) {
-            mix(MUTED, TEXT, 0.6)
-        } else {
-            MUTED
-        };
-        text(&p, Pos2::new(x_of(DIAL_STATIONS[i]), rect.top() + 10.0), Align2::CENTER_CENTER, labels[i], 11.0, color);
-    }
-
-    // Aiguille : suit le doigt pendant qu'on la fait glisser, sinon glisse vers la
-    // station choisie.
-    let remembered: Option<usize> = ctx.data(|d| d.get_temp(id.with("last")));
-    let last = selected.or(remembered).unwrap_or(0).min(n.saturating_sub(1));
-    if let Some(i) = selected {
-        ctx.data_mut(|d| d.insert_temp(id.with("last"), i));
-    }
-    let target = x_of(DIAL_STATIONS[last]);
-    let x = match response.interact_pointer_pos().filter(|_| response.dragged()) {
-        Some(pos) => {
-            let x = x_of(mhz_of(pos.x));
-            // Le glissé devient la nouvelle position de départ de l'animation.
-            ctx.data_mut(|d| d.insert_temp(id.with("needle"), (x, x, 0.0f64, x)));
-            x
-        }
-        None => animate_eased(&ctx, id.with("needle"), target, 0.45),
-    };
-    let strength = if selected.is_some() { 1.0 } else { 0.45 };
-    let needle = accent().gamma_multiply(strength);
-    // Sous les noms des stations, pour ne pas les barrer.
-    let (top, bottom) = (rect.top() + 17.0, rect.bottom() - 2.0);
-    for (w, a) in [(6.0, 0.12), (3.0, 0.25)] {
-        p.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], Stroke::new(w, needle.gamma_multiply(a)));
-    }
-    p.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], Stroke::new(1.5, needle));
-    p.circle_filled(Pos2::new(x, top), 2.0, needle);
-    if response.dragged() {
-        lcd_on(&p, Pos2::new(x + if x > rect.center().x { -7.0 } else { 7.0 }, rect.bottom() - 8.0),
-            if x > rect.center().x { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
-            &format!("{:.1}", mhz_of(x)), 10.0, accent(), Some(SURFACE));
-    }
-    if response.hovered() || response.dragged() {
-        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-
-    let pointer = response.interact_pointer_pos().map(|p| p.x);
-    if activated(&response) || (response.drag_stopped() && pointer.is_some()) {
-        let choice = pointer.and_then(nearest);
-        if choice.is_some() && choice != selected {
-            return choice;
-        }
-    }
-    None
 }
 
 /// Sélecteur à plusieurs positions avec curseur glissant.
@@ -844,10 +683,37 @@ fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, pre
     seek
 }
 
+/// Volume de sortie. Glisser ou cliquer, double-clic pour revenir au maximum.
+fn volume_slider(ui: &egui::Ui, rect: Rect, value: &mut f32, shown: &mut f32, dt: f32) -> bool {
+    let spec = &KNOBS[VOLUME];
+    let response = ui.interact(rect, Id::NULL.with("volume"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let track = rect.shrink2(Vec2::new(6.0, 0.0));
+    let mut changed = false;
+    if let Some(pos) = response.interact_pointer_pos().filter(|_| response.dragged() || response.clicked()) {
+        *value = lerp(spec.min, spec.max, ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0));
+        changed = true;
+    }
+    if response.double_clicked() {
+        *value = spec.max;
+        changed = true;
+    }
+    *shown = if response.dragged() { *value } else { approach(*shown, *value, 14.0, dt) };
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.dragged(), 0.15);
+    let p = ui.painter();
+    let x = lerp(track.left(), track.right(), (*shown - spec.min) / (spec.max - spec.min));
+    let bar = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
+    p.rect_filled(bar, CornerRadius::same(3), TRACK);
+    p.rect_filled(Rect::from_min_max(bar.min, Pos2::new(x, bar.bottom())), CornerRadius::same(3), accent());
+    p.circle_filled(Pos2::new(x, rect.center().y), 7.0 + hover, TEXT);
+    changed
+}
+
 // --- Potard en anneau --------------------------------------------------------------
 
 struct KnobSpec {
     label: &'static str,
+    /// Ce que ça change à l'oreille, affiché au survol.
+    hint: &'static str,
     min: f32,
     max: f32,
     /// Valeur à partir de laquelle l'arc est tracé.
@@ -860,21 +726,22 @@ fn pct(v: f32) -> String {
     format!("{:.0} %", v * 100.0)
 }
 
-/// Rangée du haut : la couleur du son. Rangée du bas : la dynamique.
+/// Le timbre d'abord, puis la dynamique. Le volume, en dernier, a son propre curseur.
 const KNOBS: [KnobSpec; 9] = [
-    KnobSpec { label: "Bass", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.bass_db },
-    KnobSpec { label: "Treble", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.treble_db },
-    KnobSpec { label: "Bass+", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.bass_boost },
-    KnobSpec { label: "Air", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.brilliance },
-    KnobSpec { label: "Width", min: 0.0, max: 1.6, origin: 1.0, format: pct, field: |s| &mut s.width },
-    KnobSpec { label: "Drive", min: -12.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.drive_db },
-    KnobSpec { label: "Compression", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.compression },
-    KnobSpec { label: "Clipper", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.clip },
-    KnobSpec { label: "Volume", min: -18.0, max: 0.0, origin: -18.0, format: |v| format!("{v:.1} dB"), field: |s| &mut s.out_db },
+    KnobSpec { label: "Bass", hint: "More or less low end.", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.bass_db },
+    KnobSpec { label: "Punch", hint: "Makes the bass come through, even on small headphones.", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.bass_boost },
+    KnobSpec { label: "Treble", hint: "More or less high end.", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.treble_db },
+    KnobSpec { label: "Air", hint: "Adds sparkle to voices and cymbals.", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.brilliance },
+    KnobSpec { label: "Width", hint: "Spreads the stereo. 100 % is the original.", min: 0.0, max: 1.6, origin: 1.0, format: pct, field: |s| &mut s.width },
+    KnobSpec { label: "Drive", hint: "Pushes the sound harder into the compression.", min: -12.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.drive_db },
+    KnobSpec { label: "Compression", hint: "Brings quiet and loud parts closer together.", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.compression },
+    KnobSpec { label: "Clipper", hint: "Rounds off the last peaks to sound louder.", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.clip },
+    KnobSpec { label: "Volume", hint: "", min: -18.0, max: 0.0, origin: -18.0, format: |v| format!("{v:.1} dB"), field: |s| &mut s.out_db },
 ];
-const KNOBS_FIRST_ROW: usize = 5;
+const TONE_KNOBS: usize = 5;
+const VOLUME: usize = 8;
 
-const KNOB_SIZE: Vec2 = Vec2::new(84.0, 112.0);
+const KNOB_SIZE: Vec2 = Vec2::new(80.0, 112.0);
 
 /// Glisser verticalement pour régler, Maj pour le réglage fin, double-clic pour
 /// revenir à la valeur du preset. `shown` est la valeur affichée (animée).
@@ -896,6 +763,9 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     *shown = if response.dragged() { *value } else { approach(*shown, *value, 14.0, dt) };
 
     let active = response.hovered() || response.dragged();
+    if !response.dragged() {
+        response.clone().on_hover_text(spec.hint);
+    }
     let hover = ctx.animate_bool_with_time(response.id, active, 0.15);
     if active {
         ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -923,7 +793,7 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     p.line_segment([center + dir * (disc - 10.0), center + dir * (disc - 4.0)], Stroke::new(2.5, mix(TEXT, accent(), hover)));
 
     text(&p, Pos2::new(rect.center().x, rect.top() + 80.0), Align2::CENTER_TOP, spec.label, 12.5, TEXT);
-    lcd(&p, Pos2::new(rect.center().x, rect.top() + 98.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(VALUE, accent(), hover));
+    number(&p, Pos2::new(rect.center().x, rect.top() + 100.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(VALUE, accent(), hover));
     changed
 }
 
@@ -1010,8 +880,8 @@ pub struct RadioApp<'a> {
     demo: bool,
 }
 
-/// Space Grotesk for text, JetBrains Mono for small labels, DSEG7 (LCD
-/// segments) for values. egui's own fonts stay behind as a fallback.
+/// Space Grotesk for text, JetBrains Mono for small labels, Oxanium for values.
+/// egui's own fonts stay behind as a fallback.
 fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
     use std::sync::Arc;
@@ -1023,9 +893,9 @@ fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
         fonts.families.entry(family).or_default().insert(0, name.into());
     }
-    // Afficheur à cristaux liquides pour les valeurs (repli : JetBrains Mono).
-    fonts.font_data.insert("dseg7".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/DSEG7Classic-Bold.ttf"))));
-    fonts.families.insert(FontFamily::Name("lcd".into()), vec!["dseg7".into(), "jetbrains-mono".into()]);
+    // Chiffres des valeurs (repli : JetBrains Mono, pour « ∞ »).
+    fonts.font_data.insert("oxanium".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Oxanium-SemiBold.ttf"))));
+    fonts.families.insert(FontFamily::Name("number".into()), vec!["oxanium".into(), "jetbrains-mono".into()]);
     ctx.set_fonts(fonts);
 }
 
@@ -1641,8 +1511,8 @@ impl<'a> RadioApp<'a> {
                     self.pending_seek = Some((target, self.time));
                 }
                 let y = block.top() + 57.0;
-                lcd(ui.painter(), Pos2::new(tx, y), Align2::LEFT_CENTER, &format_time(self.seek_preview.unwrap_or(position)), 10.0, VALUE);
-                lcd(ui.painter(), Pos2::new(block.right(), y), Align2::RIGHT_CENTER, &format_time(duration), 10.0, VALUE);
+                number(ui.painter(), Pos2::new(tx, y), Align2::LEFT_CENTER, &format_time(self.seek_preview.unwrap_or(position)), 10.0, VALUE);
+                number(ui.painter(), Pos2::new(block.right(), y), Align2::RIGHT_CENTER, &format_time(duration), 10.0, VALUE);
             }
 
             // Boutons centrés sous la progression.
@@ -1683,7 +1553,7 @@ impl<'a> RadioApp<'a> {
         let match_label = if matched { format!("Match volume  {:+.1} dB", self.match_db) } else { "Match volume".to_string() };
         text(p, Pos2::new(inner.left() + 48.0, row_y), Align2::LEFT_CENTER, &match_label, 12.0, if matched { TEXT } else { MUTED });
         let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
-        lcd(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, VALUE);
+        number(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, VALUE);
 
         // Niveaux de sortie L / R.
         for (i, ch) in ["L", "R"].iter().enumerate() {
@@ -1693,7 +1563,7 @@ impl<'a> RadioApp<'a> {
             let bar = Rect::from_min_size(Pos2::new(inner.left() + 16.0, y - 3.0), Vec2::new(left_w - 70.0, 6.0));
             level_meter(p, bar, self.out_db[i], 48.0);
             let v = if self.out_db[i] <= -59.0 { "−∞".to_string() } else { format!("{:.1}", self.out_db[i]) };
-            lcd(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, VALUE);
+            number(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, VALUE);
         }
 
         // Analyseur de spectre, avec halo teinté par la pochette.
@@ -1722,80 +1592,75 @@ impl<'a> RadioApp<'a> {
     }
 
     fn draw_knobs(&mut self, ui: &mut egui::Ui, dt: f32) {
-        let rect = card(ui, 296.0, Some("Processing"));
+        let rect = card(ui, 166.0, None);
+        let area = rect.shrink2(Vec2::new(8.0, 0.0));
+        let split = 14.0;
+        let slot = (area.width() - split) / VOLUME as f32;
+        let x_of = |i: usize| area.left() + slot * i as f32 + if i >= TONE_KNOBS { split } else { 0.0 };
 
-        // Presets, en haut à droite de la carte.
-        let preset_w = 330.0;
-        let mut corner = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(Pos2::new(rect.right() - PAD - preset_w, rect.top() + 9.0), Vec2::new(preset_w, 30.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Min)),
-        );
-        // Dernière station du cadran : les réglages perso. Toucher un bouton y
-        // amène l'aiguille ; cliquer dessus les retrouve après un preset.
-        let mut names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
-        names.push("Custom");
-        let mut enabled = vec![true; PRESETS.len()];
-        enabled.push(self.core.custom_tone.is_some());
-        let current = self.core.settings.matching_preset().unwrap_or(PRESETS.len());
-        if let Some(i) = fm_dial(&mut corner, Id::NULL.with("preset"), Vec2::new(preset_w, 30.0), &names, &enabled, Some(current)) {
-            let s = match (PRESETS.get(i), self.core.custom_tone) {
-                (Some(p), _) => self.core.settings.with_preset(p),
-                (None, Some(t)) => self.core.settings.with_tone(t),
-                (None, None) => self.core.settings,
-            };
-            self.core.set_settings(s);
-        }
+        // Deux familles : le timbre et la dynamique.
+        let p = ui.painter();
+        text(p, Pos2::new(rect.left() + PAD, rect.top() + 14.0), Align2::LEFT_TOP, "Tone", 13.0, MUTED);
+        text(p, Pos2::new(x_of(TONE_KNOBS) + 8.0, rect.top() + 14.0), Align2::LEFT_TOP, "Dynamics", 13.0, MUTED);
+        let x = x_of(TONE_KNOBS) - split / 2.0;
+        p.line_segment([Pos2::new(x, rect.top() + 16.0), Pos2::new(x, rect.bottom() - 16.0)], Stroke::new(1.0, CARD_BORDER));
 
-        // Type de station (FM, AM, vintage), juste après le titre de la carte.
-        let station_w = 184.0;
-        let mut station_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(Pos2::new(rect.left() + 100.0, rect.top() + 9.0), Vec2::new(station_w, 30.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Min)),
-        );
-        let labels = Station::ALL.map(Station::label);
-        if let Some(i) = segmented(&mut station_ui, Id::NULL.with("station"), Vec2::new(station_w, 30.0), &labels, Some(self.core.settings.station.index())) {
-            let mut s = self.core.settings;
-            s.station = Station::from_index(i);
-            self.core.set_settings(s);
-        }
-
-        // Deux rangées : 5 potards puis 4, centrés dans des colonnes égales.
-        let area = Rect::from_min_max(rect.left_top() + Vec2::new(PAD, 52.0), rect.right_bottom() - Vec2::new(PAD, 8.0));
-        let slot = area.width() / KNOBS_FIRST_ROW as f32;
-        let reference = self.core.settings.with_preset(&PRESETS.get(current).unwrap_or(&PRESETS[DEFAULT_PRESET]));
+        let reference = self.core.settings.with_preset(&PRESETS[self.core.settings.matching_preset().unwrap_or(DEFAULT_PRESET)]);
         let mut s = self.core.settings;
         let mut changed = false;
-        for (i, spec) in KNOBS.iter().enumerate() {
-            let (row, col) = if i < KNOBS_FIRST_ROW { (0, i as f32) } else { (1, (i - KNOBS_FIRST_ROW) as f32 + 0.5) };
-            let center_x = area.left() + slot * (col + 0.5);
-            let top = area.top() + row as f32 * (KNOB_SIZE.y + 12.0);
-            let knob_rect = Rect::from_min_size(Pos2::new(center_x - KNOB_SIZE.x / 2.0, top), KNOB_SIZE);
+        for (i, spec) in KNOBS.iter().enumerate().take(VOLUME) {
+            let knob_rect = Rect::from_min_size(Pos2::new(x_of(i) + (slot - KNOB_SIZE.x) / 2.0, rect.top() + 40.0), KNOB_SIZE);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(knob_rect));
             let mut r = reference;
-            let default = if spec.label == "Volume" { 0.0 } else { *(spec.field)(&mut r) };
+            let default = *(spec.field)(&mut r);
             changed |= knob(&mut child, (spec.field)(&mut s), &mut self.knob_shown[i], default, spec, dt);
         }
-        // Séparateur discret entre les deux rangées.
-        let y = area.top() + KNOB_SIZE.y + 6.0;
-        ui.painter().line_segment(
-            [Pos2::new(area.left() + 40.0, y), Pos2::new(area.right() - 40.0, y)],
-            Stroke::new(1.0, CARD_BORDER),
-        );
         if changed {
             self.core.set_settings(s);
         }
     }
 
-    fn draw_dynamics(&mut self, ui: &mut egui::Ui) {
-        let rect = card(ui, 144.0, Some("Gain reduction"));
-        self.main_bottom = rect.bottom();
+    /// Ligne du bas : ce que fait la compression à gauche, le volume à droite.
+    fn draw_dynamics(&mut self, ui: &mut egui::Ui, dt: f32) {
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 98.0), Sense::hover());
+        self.main_bottom = row.bottom();
+        let volume_w = 250.0;
+        let split = row.right() - volume_w;
+        let mut half = |r: Rect, title: &str| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            card(&mut child, r.height(), Some(title))
+        };
+        let left = half(Rect::from_min_max(row.min, Pos2::new(split - 14.0, row.bottom())), "Gain reduction");
+        let right = half(Rect::from_min_max(Pos2::new(split, row.top()), row.max), "Volume");
 
-        // AGC : interrupteur + gain actuel, en haut à droite.
+        // Compression par bande, dans l'ordre des fréquences, puis le limiteur.
+        let p = ui.painter();
+        let labels = ["Bass", "Low mids", "Mids", "Presence", "Treble", "Limiter"];
+        let gap = 11.0;
+        let col = (left.width() - 2.0 * PAD - gap * 5.0) / 6.0;
+        for (i, label) in labels.iter().enumerate() {
+            let x = left.left() + PAD + i as f32 * (col + gap);
+            let color = if i == COMP_BANDS { HOT } else { WARM };
+            text(p, Pos2::new(x, left.top() + 45.0), Align2::LEFT_CENTER, label, 11.0, VALUE);
+            hbar(p, Rect::from_min_size(Pos2::new(x, left.top() + 57.0), Vec2::new(col, 5.0)), self.gr_db[i] / 12.0, color);
+            let value = if self.gr_db[i] < 0.05 { "0.0 dB".to_string() } else { format!("−{:.1} dB", self.gr_db[i]) };
+            number(p, Pos2::new(x, left.top() + 77.0), Align2::LEFT_CENTER, &value, 10.5, VALUE);
+        }
+
+        // Volume de sortie : un curseur, le seul réglage qui n'est pas un effet.
+        let mut s = self.core.settings;
+        let bar = Rect::from_min_size(Pos2::new(right.left() + PAD, right.top() + 36.0), Vec2::new(volume_w - 2.0 * PAD, 16.0));
+        if volume_slider(ui, bar, &mut s.out_db, &mut self.knob_shown[VOLUME], dt) {
+            self.core.set_settings(s);
+        }
+        let p = ui.painter();
+        number(p, Pos2::new(right.right() - PAD, right.top() + 22.0), Align2::RIGHT_CENTER, &(KNOBS[VOLUME].format)(self.knob_shown[VOLUME]), 11.5, VALUE);
+
+        // Auto volume.
+        let y = right.bottom() - 24.0;
         let mut corner = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(Pos2::new(rect.right() - PAD - 40.0, rect.top() + 12.0), Vec2::new(40.0, 22.0)))
+                .max_rect(Rect::from_min_size(Pos2::new(right.left() + PAD, y - 11.0), Vec2::new(40.0, 22.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
         let mut agc = self.core.settings.agc;
@@ -1805,22 +1670,9 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         let p = ui.painter();
-        let agc_label = if agc { format!("Auto volume  {:+.1} dB", self.agc_db) } else { "Auto volume".to_string() };
-        text(p, Pos2::new(rect.right() - PAD - 52.0, rect.top() + 23.0), Align2::RIGHT_CENTER, &agc_label, 12.5, if agc { TEXT } else { MUTED });
-
-        let labels = ["Bass", "Low mids", "Mids", "Presence", "Treble", "Limiter"];
-        let area = Rect::from_min_max(rect.left_top() + Vec2::new(PAD, 50.0), rect.right_bottom() - Vec2::new(PAD, 12.0));
-        let col_gap = 28.0;
-        let col_w = (area.width() - col_gap) / 2.0;
-        for (i, label) in labels.iter().enumerate() {
-            let x = area.left() + (i / 3) as f32 * (col_w + col_gap);
-            let y = area.top() + (i % 3) as f32 * 28.0 + 6.0;
-            let color = if i == COMP_BANDS { HOT } else { WARM };
-            text(p, Pos2::new(x, y), Align2::LEFT_CENTER, label, 12.5, TEXT);
-            let bar = Rect::from_min_size(Pos2::new(x + 92.0, y - 3.0), Vec2::new(col_w - 92.0 - 62.0, 6.0));
-            hbar(p, bar, self.gr_db[i] / 12.0, color);
-            let value = if self.gr_db[i] < 0.05 { "0.0 dB".to_string() } else { format!("−{:.1} dB", self.gr_db[i]) };
-            lcd(p, Pos2::new(x + col_w, y), Align2::RIGHT_CENTER, &value, 11.0, VALUE);
+        text(p, Pos2::new(right.left() + PAD + 50.0, y), Align2::LEFT_CENTER, "Auto volume", 12.5, if agc { TEXT } else { MUTED });
+        if agc {
+            number(p, Pos2::new(right.right() - PAD, y), Align2::RIGHT_CENTER, &format!("{:+.1} dB", self.agc_db), 11.5, VALUE);
         }
     }
 
@@ -1864,10 +1716,11 @@ impl<'a> RadioApp<'a> {
         let scrolled = egui::ScrollArea::vertical().id_salt("main_scroll").auto_shrink(false).show(&mut main, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 8, bottom: 20 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
-                let sections: [fn(&mut Self, &mut egui::Ui, f32); 3] = [
+                let sections: [fn(&mut Self, &mut egui::Ui, f32); 4] = [
                     |a, ui, _| a.draw_monitor(ui),
+                    |a, ui, _| a.draw_presets(ui),
                     |a, ui, dt| a.draw_knobs(ui, dt),
-                    |a, ui, _| a.draw_dynamics(ui),
+                    |a, ui, dt| a.draw_dynamics(ui, dt),
                 ];
                 for (i, section) in sections.iter().enumerate() {
                     let opacity = self.reveal(i + 1);
