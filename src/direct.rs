@@ -404,6 +404,9 @@ fn capture_loop(
                     *s *= gain;
                 }
             }
+            if SESSION_ENDING.load(Ordering::Relaxed) {
+                buf.fill(0.0);
+            }
             on_audio(&buf);
         }
     }
@@ -417,7 +420,7 @@ fn watch_app(app: &'static MusicApp, root: u32, quiet: f32, shared: &Shared, sto
     let mut lowered = Lowered::NoSession;
     let mut sessions: Vec<Session> = Vec::new();
     let mut last_check: Option<Instant> = None;
-    while !stop.load(Ordering::Relaxed) && !shared.done.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && !shared.done.load(Ordering::Relaxed) && !SESSION_ENDING.load(Ordering::SeqCst) {
         // Spotify se ferme : on remet ses volumes tout de suite, sur ses sessions
         // qui viennent d'expirer. Une fois Spotify fermé, Windows garderait son
         // volume baissé pour la prochaine fois.
@@ -901,7 +904,34 @@ pub fn restore_pending() -> bool {
     !read_restore().is_empty()
 }
 
-/// Même chose depuis un thread qui n'a pas forcément initialisé COM.
+/// Le PC s'éteint : plus rien ne doit baisser l'app, et la capture se tait (elle
+/// compenserait un volume qui vient d'être remis).
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Extinction du PC : remet le volume de l'app avant d'être arrêté par Windows.
+/// Sinon, elle resterait presque muette au prochain démarrage, tant que Radio FX
+/// n'est pas relancé.
+pub fn on_session_end() {
+    SESSION_ENDING.store(true, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Sur un autre thread : COM refuse des appels pendant qu'une fenêtre répond à
+    // un message envoyé par Windows.
+    let _ = std::thread::Builder::new().name("session-end".into()).spawn(move || {
+        // Le temps que la surveillance finisse son tour et s'arrête.
+        std::thread::sleep(Duration::from_millis(60));
+        restore_volumes_now();
+        let _ = tx.send(());
+    });
+    // Windows laisse environ 5 secondes.
+    let done = rx.recv_timeout(Duration::from_secs(3)).is_ok();
+    // Arrêt normal, pas un plantage de la capture.
+    set_marker(false);
+    log(&format!("Windows is shutting down: volumes restored: {}", done && !restore_pending()));
+    crate::platform::exit_now();
+}
+
+/// Même chose que `restore_volumes`, depuis un thread qui n'a pas forcément
+/// initialisé COM.
 pub fn restore_volumes_now() {
     // SAFETY : COM initialisé puis libéré autour de l'appel.
     unsafe {

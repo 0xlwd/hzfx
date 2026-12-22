@@ -73,6 +73,10 @@ fn main() {
             None
         }
     };
+    #[cfg(windows)]
+    if platform::spawn_shutdown_watcher(direct::on_session_end) == 0 {
+        crashlog::log("shutdown watcher unavailable");
+    }
     let mut core = Core::new(platform);
 
     loop {

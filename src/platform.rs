@@ -516,6 +516,109 @@ mod windows_impl {
         }
     }
 
+    // --- Extinction du PC ------------------------------------------------------
+    //
+    // Windows prévient les fenêtres, puis arrête les programmes sans attendre.
+    // Fenêtre fermée, Radio FX n'en a pas à lui : on en garde une, cachée, juste
+    // pour ce message. Pas une fenêtre « message-only » : elles ne le reçoivent pas.
+
+    static ON_SESSION_END: OnceLock<fn()> = OnceLock::new();
+
+    /// Appelle `on_end` quand Windows s'éteint, redémarre ou ferme la session.
+    /// Renvoie la fenêtre cachée (0 si elle n'a pas pu être créée).
+    pub fn spawn_shutdown_watcher(on_end: fn()) -> isize {
+        use windows_sys::Win32::System::Threading::SetProcessShutdownParameters;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, GetMessageW, SetWindowLongPtrW, GWLP_WNDPROC, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        let _ = ON_SESSION_END.set(on_end);
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new().name("shutdown".into()).spawn(move || {
+            // SAFETY : fenêtre d'une classe standard, créée et gérée par ce thread.
+            unsafe {
+                // Prévenu avant les autres programmes (0x3FF : les premiers) : l'app
+                // de musique tourne encore, on peut lui remettre son volume.
+                SetProcessShutdownParameters(0x3FF, 0);
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    wide("STATIC").as_ptr(),
+                    wide("Radio FX").as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                if !hwnd.is_null() {
+                    let ours = shutdown_proc
+                        as unsafe extern "system" fn(windows_sys::Win32::Foundation::HWND, u32, usize, isize) -> isize;
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours as usize as isize);
+                }
+                let _ = tx.send(hwnd as isize);
+                let mut msg: MSG = std::mem::zeroed();
+                while !hwnd.is_null() && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        });
+        if spawned.is_err() {
+            return 0;
+        }
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(0)
+    }
+
+    unsafe extern "system" fn shutdown_proc(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION};
+        match msg {
+            // On ne s'oppose jamais à l'extinction.
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                // 0 : l'extinction a été annulée, on continue normalement.
+                if wparam != 0
+                    && let Some(on_end) = ON_SESSION_END.get()
+                {
+                    on_end();
+                }
+                0
+            }
+            // SAFETY : mêmes arguments que ceux reçus de Windows.
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION};
+
+        #[test]
+        fn shutdown_is_noticed_and_never_blocked() {
+            static CALLS: AtomicU32 = AtomicU32::new(0);
+            let hwnd = spawn_shutdown_watcher(|| {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+            });
+            assert_ne!(hwnd, 0);
+            // SAFETY : fenêtre valide, gardée en vie par son thread.
+            let send = |msg, wparam| unsafe { SendMessageW(hwnd as _, msg, wparam, 0) };
+            assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
+            send(WM_ENDSESSION, 0);
+            assert_eq!(CALLS.load(Ordering::SeqCst), 0, "extinction annulée");
+            send(WM_ENDSESSION, 1);
+            assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        }
+    }
+
     /// Termine le processus tout de suite, sans décharger les bibliothèques une à
     /// une. À n'appeler qu'une fois tout sauvé et arrêté.
     pub fn exit_now() -> ! {
