@@ -905,13 +905,17 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     let t = ease_out_cubic(ctx.animate_bool_with_time(response.id, on, 0.3));
     let hover = ctx.animate_bool_with_time(response.id.with("h"), response.hovered(), 0.15);
     let press = press_feedback(ui, &response, accent());
-    let p = ui.painter_at(rect.expand(18.0));
+    let p = ui.painter_at(rect.expand(26.0));
     let c = rect.center();
     if t > 0.0 {
         glow(&p, c, 34.0 + 10.0 * level, accent(), t * (0.6 + 1.4 * level));
     }
     let disc = Rect::from_center_size(c, Vec2::splat(2.0 * (19.0 + hover) * (1.0 - 0.1 * press)));
+    soft_shadow(&p, c, disc.width() / 2.0, 0.6);
     accent_fill(&p, disc, disc.width() / 2.0, disc, |c| mix(SURFACE, c, t));
+    // Metal and ice already have their own relief.
+    let relief = Relief::now();
+    dome(&p, c, disc.width() / 2.0, 1.0 - 0.7 * t * relief.metal.max(relief.ice));
     let ink = mix(MUTED, on_accent(), t);
     // "Power" glyph: arc open at the top + vertical line.
     arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, |_| ink);
@@ -1010,12 +1014,15 @@ fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) 
     }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
     let press = press_feedback(ui, &response, accent());
-    let p = ui.painter_at(rect.expand(2.0));
-    let c = rect.center();
     let main = cmd == MediaCommand::PlayPause;
+    let p = ui.painter_at(rect.expand(if main { 8.0 } else { 2.0 }));
+    let c = rect.center();
     let s = size / 30.0 * (1.0 - 0.12 * press);
     if main {
-        p.circle_filled(c, (size / 2.0 + hover) * (1.0 - 0.1 * press), mix(TEXT, accent(), hover.max(press)));
+        let radius = (size / 2.0 + hover) * (1.0 - 0.1 * press);
+        soft_shadow(&p, c, radius, 0.6 * (1.0 - 0.6 * press));
+        p.circle_filled(c, radius, mix(TEXT, accent(), hover.max(press)));
+        dome(&p, c, radius, 0.8);
     } else {
         p.circle_filled(c, size / 2.0 * (1.0 - 0.1 * press), TRACK.gamma_multiply(hover.max(press)));
     }
@@ -1118,7 +1125,7 @@ fn volume_slider(ui: &egui::Ui, rect: Rect, value: &mut f32, shown: &mut f32, dt
     let bar = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
     p.rect_filled(bar, CornerRadius::same(3), TRACK);
     accent_fill(p, Rect::from_min_max(bar.min, Pos2::new(x, bar.bottom())), 3.0, bar, |c| c);
-    p.circle_filled(Pos2::new(x, rect.center().y), 7.0 + hover, TEXT);
+    metal_thumb(p, Pos2::new(x, rect.center().y), 8.0 + 0.8 * hover, hover);
     changed
 }
 
@@ -1195,11 +1202,45 @@ fn knob_collar(p: &egui::Painter, center: Pos2, radius: f32, light: f32, from: f
     arc(p, center + Vec2::new(0.3, 0.5), light, from, to, 3.8, |_| rgb(0x23272c));
 }
 
-/// Soft shadow of a knob on the card, away from the light.
-fn knob_shadow(p: &egui::Painter, center: Pos2, radius: f32) {
+/// Soft shadow of a round button, away from the light. `lift` is how far it stands off
+/// the card (1 = knob).
+fn soft_shadow(p: &egui::Painter, center: Pos2, radius: f32, lift: f32) {
     let shadow = Color32::from_black_alpha(150);
     let colors = [shadow, shadow, shadow.gamma_multiply(0.55), Color32::TRANSPARENT];
-    rings(p, center + Vec2::new(2.0, 4.0), &[0.0, radius - 3.0, radius + 1.0, radius + 7.0], |i, _| colors[i]);
+    let radii = [0.0, radius - 3.0 * lift, radius + lift, radius + 7.0 * lift];
+    rings(p, center + Vec2::new(2.0, 4.0) * lift, &radii, |i, _| colors[i]);
+}
+
+/// Makes a flat disc look slightly domed: lighter toward the light, darker on the other
+/// side.
+fn dome(p: &egui::Painter, center: Pos2, radius: f32, strength: f32) {
+    rings(p, center, &[0.0, radius * 0.55, radius - 1.2, radius - 0.4, radius + 0.4], |i, a| {
+        let side = (a - vinyl::LIGHT).cos() * [0.0, 0.3, 0.75, 1.3, 0.0][i] * strength;
+        if side > 0.0 {
+            Color32::from_white_alpha((side * 95.0).min(255.0) as u8)
+        } else {
+            Color32::from_black_alpha((-side * 105.0).min(255.0) as u8)
+        }
+    });
+}
+
+/// Thumb of a slider: a small button in brushed silver, lit like the knobs.
+fn metal_thumb(p: &egui::Painter, center: Pos2, radius: f32, hover: f32) {
+    soft_shadow(p, center, radius, 0.55);
+    let gray = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        Color32::from_rgb((v * 240.0) as u8, (v * 247.0) as u8, (v * 255.0) as u8)
+    };
+    let facing = |a: f32| (a - vinyl::LIGHT).cos();
+    let brushed = |a: f32, depth: f32| gray(0.66 + 0.06 * hover + (0.3 * facing(a).abs().powi(7) - 0.04 * facing(a)) * depth);
+    let top = radius - 1.8;
+    rings(p, center, &[0.0, top, top + 0.6, radius - 0.4, radius + 0.4], |i, a| match i {
+        0 => brushed(a, 0.4),
+        1 => brushed(a, 1.0),
+        2 => gray(0.62 + 0.3 * facing(a)),
+        3 => gray(0.5 + 0.34 * facing(a)),
+        _ => Color32::TRANSPARENT,
+    });
 }
 
 /// Knob seen from above, lit from the top left like the vinyl: notched and beveled rim,
@@ -1292,7 +1333,7 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     let radius = 28.6;
 
     knob_collar(&p, center, 33.5, radius, angle(spec.min), angle(spec.max));
-    knob_shadow(&p, center, 22.0);
+    soft_shadow(&p, center, 22.0, 1.0);
     let (a, b) = (angle(spec.origin), angle(*shown));
     let dial = ((a - angle(spec.min)) / (1.5 * PI), (b - angle(spec.min)) / (1.5 * PI));
     if (a - b).abs() > 0.01 {

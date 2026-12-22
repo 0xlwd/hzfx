@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 (2026-12-22)
+
+- The play and power buttons and the volume handle have some depth too, to go with the knobs.
+- Fixed: the glow of the power button was cut into a square.
+
 ## 1.2.0 (2026-12-22)
 
 - New knobs, with depth: brushed metal, a notched rim, and a ring of light set into the same collar.
