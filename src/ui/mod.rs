@@ -1934,7 +1934,7 @@ impl eframe::App for RadioApp<'_> {
             (false, true, true) => 16,
             // Le vinyle tourne : 60 images/s aussi, mais pas plus (un écran à 144 Hz
             // ferait travailler la carte graphique pour rien).
-            (false, _, _) if self.vinyl_speed > 0.0 => 16,
+            (false, _, _) if self.vinyl_speed > 0.0 || self.core.visualizer => 16,
             (false, true, false) => 33,
             (false, false, _) => 50,
         };

@@ -7,7 +7,6 @@ use crate::media::LyricsState;
 
 impl RadioApp<'_> {
     pub(super) fn draw_visualizer(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
         let full = ui.max_rect();
         let p = ui.painter();
         p.rect_filled(full, CornerRadius::ZERO, Color32::from_rgb(0x06, 0x07, 0x08));
@@ -90,6 +89,5 @@ impl RadioApp<'_> {
                 MUTED.gamma_multiply(hint),
             );
         }
-        ctx.request_repaint();
     }
 }

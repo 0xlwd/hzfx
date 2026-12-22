@@ -714,6 +714,11 @@ impl RadioApp<'_> {
         };
         let channel = if updater::CHANNEL == "latest" { String::new() } else { format!(" · {} build", updater::CHANNEL) };
         note(ui, &format!("{}{channel} · {update_text}", updater::short_commit()));
+        if let Some(previous) = self.core.updater.previous().map(str::to_owned)
+            && pill_button(ui, "Go back to the previous version", 250.0, false).on_hover_text(previous).clicked()
+        {
+            self.core.updater.go_back();
+        }
         if pill_button(ui, "Quit Radio FX", 150.0, false).clicked() {
             self.core.quit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

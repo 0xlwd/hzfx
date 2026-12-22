@@ -115,7 +115,7 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
 - Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac).
 - Running the exe while it's already running just reopens the window.
-- **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button.
+- **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button. The version you had before is kept (about 9 MB in `%APPDATA%\RadioFX`), so you can go back to it from **Settings > Version**.
 
 ## Known limits
 

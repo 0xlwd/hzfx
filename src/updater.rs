@@ -35,7 +35,21 @@ const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600
 
 pub struct Updater {
     state: Arc<Mutex<UpdateState>>,
+    /// Version gardée lors de la dernière mise à jour (son commit).
+    previous: Option<String>,
 }
+
+/// La version gardée, si on peut y revenir : pas celle qui tourne déjà.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> {
+    let commit = saved.trim();
+    let valid = commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    (valid && commit != current && exe_size >= MIN_EXE_BYTES).then(|| commit.to_string())
+}
+
+/// En dessous, l'exe est incomplet.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MIN_EXE_BYTES: u64 = 1_000_000;
 
 pub fn short_commit() -> &'static str {
     &COMMIT[..COMMIT.len().min(7)]
@@ -70,11 +84,37 @@ impl Updater {
             *state.lock().unwrap_or_else(|e| e.into_inner()) =
                 UpdateState::Unavailable("Windows only.".into());
         }
-        Self { state }
+        #[cfg(windows)]
+        let previous = imp::previous();
+        #[cfg(not(windows))]
+        let previous = None;
+        Self { state, previous }
     }
 
     pub fn state(&self) -> UpdateState {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Commit (court) de la version précédente, si on peut y revenir.
+    pub fn previous(&self) -> Option<&str> {
+        self.previous.as_deref().map(|c| &c[..7])
+    }
+
+    /// Remet la version précédente en place. L'app se relance ensuite, comme après
+    /// une mise à jour.
+    pub fn go_back(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.previous.is_none() || matches!(*state, UpdateState::Downloading | UpdateState::Installed) {
+            return;
+        }
+        #[cfg(windows)]
+        let result = match imp::go_back() {
+            Ok(()) => UpdateState::Installed,
+            Err(e) => UpdateState::Failed(e),
+        };
+        #[cfg(not(windows))]
+        let result = UpdateState::Failed("Windows only.".into());
+        *state = result;
     }
 
     /// Télécharge et met en place la nouvelle version, en tâche de fond.
@@ -123,7 +163,7 @@ fn parse_release(json: &str) -> Result<(String, String), &'static str> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{parse_release, UpdateState, COMMIT};
+    use super::{parse_release, usable_previous, UpdateState, COMMIT, MIN_EXE_BYTES};
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Command;
@@ -180,25 +220,93 @@ mod imp {
         let target = download.to_string_lossy().into_owned();
         curl(&["-o", &target, url])?;
         let size = std::fs::metadata(&download).map_err(|e| e.to_string())?.len();
-        if size < 1_000_000 {
+        if size < MIN_EXE_BYTES {
             return Err("Downloaded file is incomplete.".into());
         }
-        // Windows interdit d'écraser un exe en cours, mais autorise de le renommer.
-        let old = old_path(&exe);
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&exe, &old).map_err(|e| format!("Can't rename: {e}"))?;
-        if let Err(e) = std::fs::copy(&download, &exe) {
-            let _ = std::fs::rename(&old, &exe);
-            return Err(format!("Can't copy: {e}"));
+        // Pas de place ou dossier protégé : la mise à jour passe quand même, sans
+        // retour en arrière possible.
+        if let Err(e) = keep_current(&exe) {
+            crate::crashlog::log(&format!("previous version not kept: {e}"));
         }
+        replace_exe(&exe, &download)?;
         let _ = std::fs::remove_file(&download);
         Ok(())
+    }
+
+    /// Met `new` à la place de l'exe en cours. Windows interdit de l'écraser, mais
+    /// autorise de le renommer.
+    fn replace_exe(exe: &std::path::Path, new: &std::path::Path) -> Result<(), String> {
+        let old = old_path(exe);
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(exe, &old).map_err(|e| format!("Can't rename: {e}"))?;
+        if let Err(e) = std::fs::copy(new, exe) {
+            let _ = std::fs::remove_file(exe);
+            let _ = std::fs::rename(&old, exe);
+            return Err(format!("Can't copy: {e}"));
+        }
+        Ok(())
+    }
+
+    /// (exe gardé, fichier qui note son commit). Une seule version, remplacée à
+    /// chaque mise à jour, dans le dossier des réglages.
+    fn previous_paths() -> Option<(PathBuf, PathBuf)> {
+        crate::config::dir().map(|d| (d.join("previous.exe"), d.join("previous.txt")))
+    }
+
+    fn keep_current(exe: &std::path::Path) -> std::io::Result<()> {
+        let Some((copy, note)) = previous_paths() else { return Ok(()) };
+        // La note en dernier : sans elle, une copie coupée au milieu ne compte pas.
+        let _ = std::fs::remove_file(&note);
+        std::fs::copy(exe, &copy)?;
+        std::fs::write(&note, COMMIT)
+    }
+
+    pub fn previous() -> Option<String> {
+        let (copy, note) = previous_paths()?;
+        usable_previous(&std::fs::read_to_string(note).ok()?, std::fs::metadata(copy).ok()?.len(), COMMIT)
+    }
+
+    pub fn go_back() -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (copy, _) = previous_paths().ok_or("No previous version.")?;
+        replace_exe(&exe, &copy)?;
+        crate::crashlog::log("going back to the previous version");
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn replaces_the_exe_and_keeps_it_if_the_copy_fails() {
+            let dir = std::env::temp_dir().join(format!("radio-fx-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (exe, new) = (dir.join("app.exe"), dir.join("new.exe"));
+            std::fs::write(&exe, "un").unwrap();
+            std::fs::write(&new, "deux").unwrap();
+            replace_exe(&exe, &new).unwrap();
+            assert_eq!(std::fs::read_to_string(&exe).unwrap(), "deux");
+            // Fichier source absent : l'app reste comme elle était.
+            assert!(replace_exe(&exe, &dir.join("absent.exe")).is_err());
+            assert_eq!(std::fs::read_to_string(&exe).unwrap(), "deux");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goes_back_only_to_a_complete_and_different_version() {
+        let (a, b) = ("613993d0c93690e1506ddd1b0eb4da2c0d96407f", "3a529e54e6148523d9d70db88386b2a84a3858f4");
+        assert_eq!(usable_previous(&format!("{a}\n"), 8_600_000, b).as_deref(), Some(a));
+        assert_eq!(usable_previous(a, 8_600_000, a), None);
+        assert_eq!(usable_previous(a, 1_000, b), None);
+        assert_eq!(usable_previous("dev", 8_600_000, b), None);
+    }
 
     #[test]
     fn reads_release_json_and_picks_the_exe() {
