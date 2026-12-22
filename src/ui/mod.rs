@@ -853,8 +853,6 @@ pub struct RadioApp<'a> {
     seek_preview: Option<f32>,
     /// Last requested position: displayed until the player catches up.
     pending_seek: Option<(f32, f32)>,
-    /// Blind test in progress.
-    blind: Option<panel::BlindTest>,
     /// Layout actually applied to the window.
     applied_mode: Option<WindowMode>,
     /// Background blur setting actually applied.
@@ -950,7 +948,6 @@ impl<'a> RadioApp<'a> {
             bg_palette: [accent(); 3],
             seek_preview: None,
             pending_seek: None,
-            blind: None,
             applied_mode: None,
             applied_blur: None,
             normal_height: FULL_SIZE.y,
@@ -1080,10 +1077,7 @@ impl<'a> RadioApp<'a> {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
-                PlatformEvent::ToggleRadio => {
-                    self.stop_blind_test();
-                    self.core.toggle_radio();
-                }
+                PlatformEvent::ToggleRadio => self.core.toggle_radio(),
                 PlatformEvent::Quit => {
                     crate::crashlog::log("quit: requested from the tray");
                     self.core.quit = true;
@@ -1120,8 +1114,7 @@ impl<'a> RadioApp<'a> {
                 self.core.media.send(cmd);
             }
         }
-        // During the blind test, O must not reveal what is being played.
-        if pressed(Key::O) && self.blind.is_none() {
+        if pressed(Key::O) {
             self.core.toggle_radio();
         }
     }
@@ -1217,8 +1210,7 @@ impl<'a> RadioApp<'a> {
     }
 
     fn radio_anim(&self, ctx: &egui::Context) -> f32 {
-        // During the blind test, the colors must not give anything away.
-        let on = self.core.settings.radio_on || self.blind.is_some();
+        let on = self.core.settings.radio_on;
         ease_out_cubic(ctx.animate_bool_with_time(Id::NULL.with("radio_anim"), on, 0.35))
     }
 
@@ -1368,7 +1360,6 @@ impl<'a> RadioApp<'a> {
         // Status pill.
         let running = self.core.running();
         let (label, color) = match (&self.core.engine, self.core.settings.radio_on) {
-            _ if self.blind.is_some() => ("Blind test".to_string(), accent()),
             (None, _) => ("Stopped".to_string(), MUTED),
             (Some(e), true) if e.in_rate != e.out_rate => (
                 format!("Live · {:.1} → {:.1} kHz", e.in_rate as f32 / 1000.0, e.out_rate as f32 / 1000.0),
@@ -1469,20 +1460,9 @@ impl<'a> RadioApp<'a> {
                 .max_rect(Rect::from_min_size(inner.min, Vec2::new(left_w, 40.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
-        if let Some(test) = &self.blind {
-            // During the test: A / B, in sync with the Test tab.
-            let listening = test.listening;
-            if let Some(i) = segmented(&mut child, Id::NULL.with("mode_blind"), Vec2::new(left_w, 40.0), &["A", "B"], Some(listening)) {
-                if let Some(t) = &mut self.blind {
-                    t.listening = i;
-                }
-                self.apply_blind();
-            }
-        } else {
-            let current = Some(self.core.settings.radio_on as usize);
-            if let Some(i) = segmented(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &["Original", "Radio"], current) {
-                self.set_radio(i == 1);
-            }
+        let current = Some(self.core.settings.radio_on as usize);
+        if let Some(i) = segmented(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &["Original", "Radio"], current) {
+            self.set_radio(i == 1);
         }
 
         // Current song, or status message.
@@ -1855,18 +1835,9 @@ impl<'a> RadioApp<'a> {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 4.0;
-        if let Some(listening) = self.blind.as_ref().map(|t| t.listening) {
-            if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini_blind"), Vec2::new(112.0, 28.0), &["A", "B"], Some(listening)) {
-                if let Some(t) = &mut self.blind {
-                    t.listening = i;
-                }
-                self.apply_blind();
-            }
-        } else {
-            let current = Some(self.core.settings.radio_on as usize);
-            if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &["Orig.", "Radio"], current) {
-                self.set_radio(i == 1);
-            }
+        let current = Some(self.core.settings.radio_on as usize);
+        if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &["Orig.", "Radio"], current) {
+            self.set_radio(i == 1);
         }
         right.add_space(6.0);
         if window_button(&mut right, WinButton::Expand).on_hover_text("Full mode").clicked() {
@@ -1878,11 +1849,9 @@ impl<'a> RadioApp<'a> {
     }
 }
 
-/// Closing the window during a blind test restores the previous settings.
 impl Drop for RadioApp<'_> {
     fn drop(&mut self) {
         platform::set_waker(None);
-        self.stop_blind_test();
     }
 }
 

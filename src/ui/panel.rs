@@ -1,4 +1,4 @@
-//! Side panel with tabs: equalizer, headphones, presets, lyrics, test, settings.
+//! Side panel with tabs: equalizer, headphones, presets, lyrics, settings.
 
 use super::eq_graph::{self, Axes};
 use super::*;
@@ -7,45 +7,7 @@ use crate::lyrics::{LyricLine, Lyrics};
 use crate::media::LyricsState;
 use crate::params::{CrossfeedMode, FilterSet};
 
-pub(super) const TABS: [&str; 6] = ["EQ", "Phones", "Presets", "Lyrics", "Test", "Settings"];
-
-/// Number of rounds of a blind test.
-const BLIND_ROUNDS: usize = 5;
-
-/// Blind test: A and B are the original and the radio, in a random order on each
-/// round, at equal volume. It notes which one the user prefers.
-pub(super) struct BlindTest {
-    rng: u64,
-    /// Is the radio "A" in this round?
-    a_is_radio: bool,
-    /// Now listening to: 0 = A, 1 = B.
-    pub listening: usize,
-    /// For each round played: was the radio preferred?
-    picks: Vec<bool>,
-    /// Reveal of the round just played (radio preferred?, time).
-    reveal: Option<(bool, f32)>,
-    /// Settings to restore at the end.
-    saved_radio_on: bool,
-    saved_match: bool,
-}
-
-impl BlindTest {
-    fn next_random(&mut self) -> bool {
-        // xorshift64: more than enough for a coin toss.
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        self.rng & 1 == 1
-    }
-
-    pub fn radio_on(&self) -> bool {
-        (self.listening == 0) == self.a_is_radio
-    }
-
-    fn finished(&self) -> bool {
-        self.picks.len() >= BLIND_ROUNDS && self.reveal.is_none()
-    }
-}
+pub(super) const TABS: [&str; 5] = ["EQ", "Phones", "Presets", "Lyrics", "Settings"];
 
 fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.label(egui::RichText::new(title).color(MUTED).size(12.5));
@@ -84,7 +46,6 @@ impl RadioApp<'_> {
                 1 => self.tab_headphone(ui),
                 2 => self.tab_presets(ui),
                 3 => self.tab_lyrics(ui),
-                4 => self.tab_blind_test(ui),
                 _ => self.tab_settings(ui),
             }
         });
@@ -351,161 +312,6 @@ impl RadioApp<'_> {
                 let sung = Lyrics::karaoke_chars(lines, i, position);
                 paint_karaoke(&p, pos, &g, sung, accent());
             }
-        }
-    }
-
-    fn start_blind_test(&mut self) {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0x9e37_79b9, |d| d.as_nanos() as u64)
-            | 1;
-        let mut test = BlindTest {
-            rng: seed,
-            a_is_radio: false,
-            listening: 0,
-            picks: Vec::new(),
-            reveal: None,
-            saved_radio_on: self.core.settings.radio_on,
-            saved_match: self.core.settings.match_loudness,
-        };
-        test.a_is_radio = test.next_random();
-        self.blind = Some(test);
-        self.apply_blind();
-    }
-
-    /// Copies what the test is playing into the settings (match volume forced on).
-    pub(super) fn apply_blind(&mut self) {
-        let Some(test) = &self.blind else { return };
-        let mut s = self.core.settings;
-        s.radio_on = test.radio_on();
-        s.match_loudness = true;
-        self.core.set_settings(s);
-    }
-
-    pub(super) fn stop_blind_test(&mut self) {
-        if let Some(test) = self.blind.take() {
-            let mut s = self.core.settings;
-            s.radio_on = test.saved_radio_on;
-            s.match_loudness = test.saved_match;
-            self.core.set_settings(s);
-        }
-    }
-
-    fn tab_blind_test(&mut self, ui: &mut egui::Ui) {
-        section_title(ui, "Blind test");
-        let Some(test) = &self.blind else {
-            ui.label(egui::RichText::new(
-                "Listen to A and B, then pick the one you prefer. One is the original, the other the radio \
-                 version, in random order and at the same perceived volume.",
-            ).color(TEXT));
-            note(ui, &format!("{BLIND_ROUNDS} rounds. Play a song before you start."));
-            if !self.core.running() && !self.demo {
-                ui.label(egui::RichText::new("Sound is off. Turn it on with the power button.").color(WARM).size(12.0));
-            }
-            if pill_button(ui, "Start the test", 160.0, true).clicked() {
-                self.start_blind_test();
-            }
-            return;
-        };
-
-        // End of the reveal: next round (or end of the test).
-        if let Some((_, at)) = test.reveal
-            && self.time - at > 1.6 {
-                let test = self.blind.as_mut().expect("blind test running");
-                test.reveal = None;
-                if test.picks.len() < BLIND_ROUNDS {
-                    test.a_is_radio = test.next_random();
-                    test.listening = 0;
-                    self.apply_blind();
-                }
-            }
-        let Some(test) = &self.blind else { return };
-
-        if test.finished() {
-            let radio = test.picks.iter().filter(|p| **p).count();
-            let (r, total) = (radio, test.picks.len());
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
-            let p = ui.painter();
-            glow(p, rect.center(), 140.0, accent(), 0.8);
-            text(p, rect.center() - Vec2::new(0.0, 16.0), Align2::CENTER_CENTER, &format!("{r} / {total}"), 40.0, accent());
-            text(p, rect.center() + Vec2::new(0.0, 26.0), Align2::CENTER_CENTER, "rounds where you preferred the radio", 13.0, TEXT);
-            let verdict = match r {
-                r if r * 5 >= total * 4 => "You clearly prefer the radio version.",
-                r if r * 5 >= total * 3 => "You lean toward the radio, but it's close.",
-                r if r * 5 >= total * 2 => "No clear preference: both sound as good to you.",
-                _ => "You lean toward the original. Try a softer preset?",
-            };
-            note(ui, verdict);
-            ui.horizontal(|ui| {
-                if pill_button(ui, "Try again", 120.0, true).clicked() {
-                    self.stop_blind_test();
-                    self.start_blind_test();
-                }
-                if pill_button(ui, "Done", 100.0, false).clicked() {
-                    self.stop_blind_test();
-                }
-            });
-            return;
-        }
-
-        let round = (test.picks.len() + usize::from(test.reveal.is_none())).min(BLIND_ROUNDS);
-        note(ui, &format!("Round {round} of {BLIND_ROUNDS} · match volume on"));
-        // Progress dots.
-        let (dots, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
-        for k in 0..BLIND_ROUNDS {
-            let c = dots.left_center() + Vec2::new(7.0 + k as f32 * 18.0, 0.0);
-            let done = k < test.picks.len();
-            ui.painter().circle_filled(c, 5.0, if done { accent() } else { TRACK });
-        }
-
-        if let Some((picked_radio, at)) = test.reveal {
-            // Animated reveal.
-            let t = ease_out_cubic((self.time - at) / 0.4);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
-            let p = ui.painter();
-            glow(p, rect.center(), 120.0 * t, accent(), t);
-            let msg = if picked_radio { "You picked the radio" } else { "You picked the original" };
-            text(p, rect.center(), Align2::CENTER_CENTER, msg, 22.0 * (0.8 + 0.2 * t), accent().gamma_multiply(t));
-            return;
-        }
-
-        let listening = test.listening;
-        let mut slot = ui.new_child(
-            egui::UiBuilder::new()
-                .scope_id(Id::NULL.with("blind_ab_slot"))
-                .max_rect(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 56.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Min)),
-        );
-        let w = ui.available_width();
-        if let Some(i) = segmented(&mut slot, Id::NULL.with("blind_ab"), Vec2::new(w, 56.0), &["A", "B"], Some(listening)) {
-            if let Some(test) = &mut self.blind {
-                test.listening = i;
-            }
-            self.apply_blind();
-        }
-        ui.add_space(66.0);
-        note(ui, "Switch between A and B as much as you like, then choose:");
-        let mut pick = None;
-        ui.horizontal(|ui| {
-            let half = (ui.available_width() - 8.0) / 2.0;
-            if pill_button(ui, "I prefer A", half, false).clicked() {
-                pick = Some(0);
-            }
-            if pill_button(ui, "I prefer B", half, false).clicked() {
-                pick = Some(1);
-            }
-        });
-        if let Some(choice) = pick {
-            let time = self.time;
-            if let Some(test) = &mut self.blind {
-                let picked_radio = (choice == 0) == test.a_is_radio;
-                test.picks.push(picked_radio);
-                test.reveal = Some((picked_radio, time));
-            }
-        }
-        ui.add_space(6.0);
-        if pill_button(ui, "Give up", 110.0, false).clicked() {
-            self.stop_blind_test();
         }
     }
 

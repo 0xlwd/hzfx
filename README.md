@@ -95,7 +95,7 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 
 ## Daily use
 
-- The **sliders** button in the header widens the window and opens a tabbed panel: **EQ**, **Phones**, **Presets** (your own presets), **Lyrics** (synced, from [LRCLIB](https://lrclib.net)), **Test** and **Settings**.
+- The **sliders** button in the header widens the window and opens a tabbed panel: **EQ**, **Phones**, **Presets** (your own presets), **Lyrics** (synced, from [LRCLIB](https://lrclib.net)) and **Settings**.
 - Drop an Equalizer APO config file on the window to import it as headphone correction. Then turn off Equalizer APO for those headphones, or the correction is applied twice.
 - The button in the corner of the spectrum opens the **fullscreen visualizer** (Esc to exit).
 - The **progress bar** under the title lets you seek in the song (click or drag).
@@ -103,7 +103,6 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - The window background slowly takes the **colors of the artwork**.
 - Shortcuts in the window: **Space** plays or pauses, **←** and **→** change song, **O** switches between Original and Radio.
 - **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
-- The **Test** tab runs a **blind test**: 5 rounds where A and B are the original and the radio sound in random order, at matched volume.
 - HzFX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
 - If a device is unplugged, HzFX **reconnects on its own** when it comes back.
 - The **current song** (title, artist, artwork) shows with previous / play / next buttons. This comes from the Windows media API, so there's no need for the Spotify API. The spectrum glow takes the artwork's color.
