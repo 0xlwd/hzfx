@@ -483,8 +483,16 @@ mod windows_impl {
         }
     }
 
+    /// Minuterie des animations pendant qu'on déplace ou redimensionne la fenêtre.
+    const MOVE_TIMER: usize = 0x5246;
+
     /// Intercepte les clics sur les boutons de l'aperçu (WM_COMMAND / THBN_CLICKED)
     /// et laisse tout le reste à la procédure de fenêtre de winit.
+    ///
+    /// Pendant un déplacement, Windows garde la main et la boucle de l'app est
+    /// bloquée : ses images programmées n'arrivent plus, et l'animation n'avance que
+    /// quand la souris bouge. Les minuteries de Windows, elles, continuent : on s'en
+    /// sert pour redessiner, seulement le temps du déplacement.
     ///
     /// # Safety
     /// `hwnd` doit être une fenêtre valide de ce processus.
@@ -499,7 +507,27 @@ mod windows_impl {
     }
 
     unsafe extern "system" fn thumb_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, WM_COMMAND};
+        use windows::Win32::Graphics::Gdi::InvalidateRect;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CallWindowProcW, DefWindowProcW, KillTimer, SetTimer, WM_COMMAND, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_TIMER,
+        };
+        // SAFETY : `hwnd` est la fenêtre qui reçoit ce message.
+        unsafe {
+            match msg {
+                // 10 ms demandées : Windows arrondit à environ 60 images par seconde.
+                WM_ENTERSIZEMOVE => {
+                    SetTimer(Some(hwnd), MOVE_TIMER, 10, None);
+                }
+                WM_EXITSIZEMOVE => {
+                    let _ = KillTimer(Some(hwnd), MOVE_TIMER);
+                }
+                WM_TIMER if wparam.0 == MOVE_TIMER => {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+                _ => {}
+            }
+        }
         if msg == WM_COMMAND && ((wparam.0 >> 16) & 0xffff) as u32 == THBN_CLICKED {
             THUMB_CLICK.store((wparam.0 & 0xffff) as u32, Ordering::Relaxed);
             return LRESULT(0);
@@ -616,6 +644,35 @@ mod windows_impl {
             assert_eq!(CALLS.load(Ordering::SeqCst), 0, "extinction annulée");
             send(WM_ENDSESSION, 1);
             assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn animations_keep_a_timer_only_while_the_window_moves() {
+            use windows::Win32::UI::WindowsAndMessaging::{WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_TIMER};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+            // SAFETY : fenêtre cachée créée, utilisée et détruite par ce thread.
+            unsafe {
+                let raw = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null());
+                assert!(!raw.is_null());
+                let ticks = || {
+                    let mut n = 0;
+                    for _ in 0..20 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        let mut msg: MSG = std::mem::zeroed();
+                        while PeekMessageW(&mut msg, raw, WM_TIMER, WM_TIMER, PM_REMOVE) != 0 {
+                            n += (msg.wParam == MOVE_TIMER) as u32;
+                        }
+                    }
+                    n
+                };
+                let send = |msg| thumb_proc(HWND(raw as _), msg, WPARAM(0), LPARAM(0));
+                assert_eq!(ticks(), 0);
+                send(WM_ENTERSIZEMOVE);
+                assert!(ticks() >= 5, "la minuterie doit tourner pendant le déplacement");
+                send(WM_EXITSIZEMOVE);
+                assert_eq!(ticks(), 0);
+                DestroyWindow(raw);
+            }
         }
     }
 
