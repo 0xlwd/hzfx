@@ -1,15 +1,15 @@
-//! Journal de diagnostic (version expérimentale) : étapes de la capture directe
-//! et plantages, dans le dossier des réglages. Sans console ni débogueur sur le
-//! PC de test, c'est le seul moyen de savoir ce qui s'est passé.
+//! Diagnostic log: direct capture steps and crashes, in the settings folder.
+//! Without a console or debugger on the user's PC, it is the only way to know
+//! what happened.
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LOG: &str = "radio-fx.log";
-/// Au-delà, le journal repart de zéro (il ne sert qu'au dernier essai).
+/// Beyond this, the log starts over (only the last runs matter).
 const MAX_BYTES: u64 = 256 * 1024;
 
-/// Ajoute une ligne horodatée au journal.
+/// Adds a timestamped line to the log.
 pub fn log(msg: &str) {
     let Some(dir) = crate::config::dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
@@ -24,8 +24,8 @@ pub fn log(msg: &str) {
     }
 }
 
-/// Les anciennes versions notaient les titres écoutés : on retire ces lignes, pour
-/// que le journal puisse être joint à un signalement public.
+/// Older versions logged the titles played: these lines are removed, so the log
+/// can be attached to a public report.
 fn without_titles(text: &str) -> Option<String> {
     const OLD: &str = "media: read \"";
     text.contains(OLD).then(|| text.lines().filter(|l| !l.contains(OLD)).map(|l| format!("{l}\n")).collect())
@@ -38,8 +38,8 @@ fn forget_titles() {
     }
 }
 
-/// Note les paniques (message, endroit, pile) et, sous Windows, les plantages
-/// natifs (code d'exception, module fautif) avant que l'app ne se ferme.
+/// Logs panics (message, location, stack) and, on Windows, native crashes
+/// (exception code, faulty module) before the app closes.
 pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -63,12 +63,12 @@ mod native {
     };
 
     pub fn install() {
-        // SAFETY : enregistre un filtre appelé par Windows en cas de plantage natif.
+        // SAFETY: registers a filter that Windows calls on a native crash.
         unsafe { SetUnhandledExceptionFilter(Some(filter)) };
     }
 
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
-        // SAFETY : Windows passe des pointeurs valides à ce filtre.
+        // SAFETY: Windows passes valid pointers to this filter.
         unsafe {
             if let Some(record) = info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) {
                 let address = record.ExceptionAddress as usize;
@@ -93,7 +93,7 @@ mod native {
                 ));
             }
         }
-        0 // EXCEPTION_CONTINUE_SEARCH : Windows ferme l'app comme d'habitude.
+        0 // EXCEPTION_CONTINUE_SEARCH: Windows closes the app as usual.
     }
 }
 

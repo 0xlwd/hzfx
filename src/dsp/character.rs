@@ -1,20 +1,20 @@
-//! Caractère de la « station » (FM, AM, vieux poste) et crossfeed pour le casque.
+//! Character of the "station" (FM, AM, old radio set) and headphone crossfeed.
 
 use super::biquad::{Biquad, Coeffs};
 
-/// Deux étages du 4e ordre de Butterworth (Q des deux biquads en cascade).
+/// Two stages of a 4th-order Butterworth (Q of the two cascaded biquads).
 const BW4_Q: [f32; 2] = [0.541_196_1, 1.306_563];
 
-/// Type de station imité.
+/// Kind of station to imitate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Station {
-    /// Bande complète, stéréo : la chaîne radio telle quelle.
+    /// Full band, stereo: the radio chain as is.
     #[default]
     Fm,
-    /// Radio AM : mono, bande de 120 Hz à 4,5 kHz.
+    /// AM radio: mono, 120 Hz to 4.5 kHz.
     Am,
-    /// Vieux poste à lampes : mono, bande de 300 Hz à 3 kHz, médiums en avant
-    /// (le petit haut-parleur dans un boîtier en bois).
+    /// Old tube radio: mono, 300 Hz to 3 kHz, forward mids (the small speaker in a
+    /// wooden case).
     Old,
 }
 
@@ -38,8 +38,8 @@ impl Station {
     }
 }
 
-/// Filtres d'une station mono : passe-haut puis passe-bas du 4e ordre, plus un
-/// éventuel pic de résonance.
+/// Filters of a mono station: 4th-order high-pass then low-pass, plus an optional
+/// resonance peak.
 struct Band {
     filters: Vec<Biquad>,
 }
@@ -64,13 +64,13 @@ impl Band {
     }
 }
 
-/// Passe d'une station à l'autre en fondu : les trois versions sont calculées en
-/// permanence (quelques filtres sur un signal mono, presque rien) et seuls leurs
-/// poids glissent. Pas de clic au changement.
+/// Crossfades from one station to another: the three versions are always computed
+/// (a few filters on a mono signal, almost nothing) and only their weights
+/// slide. No click when switching.
 pub struct StationFilter {
     am: Band,
     old: Band,
-    /// Poids FM, AM, vieux poste (somme = 1), lissés à chaque échantillon.
+    /// FM, AM and old radio weights (sum = 1), smoothed on every sample.
     weights: [f32; 3],
     coeff: f32,
 }
@@ -81,7 +81,7 @@ impl StationFilter {
             am: Band::new(sr, 120.0, 4_500.0, None),
             old: Band::new(sr, 300.0, 3_000.0, Some((1_100.0, 1.2, 4.0))),
             weights: [1.0, 0.0, 0.0],
-            // Fondu d'environ 80 ms.
+            // Crossfade of about 80 ms.
             coeff: (-1.0 / (0.08 * sr)).exp(),
         }
     }
@@ -102,18 +102,17 @@ impl StationFilter {
     }
 }
 
-/// Intensité du crossfeed (casque).
+/// Crossfeed strength (headphones).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CrossfeedMode {
     #[default]
     Off,
-    /// Discret (bs2b « Jan Meier » : 650 Hz, 9,5 dB).
+    /// Subtle (bs2b "Jan Meier": 650 Hz, 9.5 dB).
     Light,
-    /// Réglage par défaut de bs2b (700 Hz, 4,5 dB).
+    /// Default bs2b setting (700 Hz, 4.5 dB).
     Natural,
-    /// Façon enceintes : plus de signal croisé, le retard d'une oreille à
-    /// l'autre et quelques échos de pièce très discrets, pour sortir le son de
-    /// la tête.
+    /// Like speakers: more crossed signal, the delay from one ear to the other
+    /// and a few very quiet room echoes, to move the sound out of the head.
     Speakers,
 }
 
@@ -128,7 +127,7 @@ impl CrossfeedMode {
         Self::ALL.get(i as usize).copied().unwrap_or_default()
     }
 
-    /// Anciens fichiers : « true » / « false ».
+    /// Older files: "true" / "false".
     pub fn parse(s: &str) -> Self {
         match s.trim() {
             "true" => Self::Natural,
@@ -141,8 +140,8 @@ impl CrossfeedMode {
         ["Off", "Light", "Natural", "Speakers"][self as usize]
     }
 
-    /// (coupure du filtre croisé en Hz, écart de niveau en dB, retard entre les
-    /// oreilles en ms, échos de pièce).
+    /// (cutoff of the crossed filter in Hz, level difference in dB, delay between
+    /// ears in ms, room echoes).
     fn shape(self) -> (f32, f32, f32, bool) {
         match self {
             Self::Off | Self::Natural => (700.0, 4.5, 0.0, false),
@@ -152,8 +151,8 @@ impl CrossfeedMode {
     }
 }
 
-/// Filtres de bs2b (Boris Mikhaylov) : chaque oreille reçoit l'autre canal
-/// filtré dans les graves, et le canal direct est un peu allégé en graves.
+/// bs2b filters (Boris Mikhaylov): each ear gets the other channel, filtered down
+/// to the lows, and the direct channel loses a bit of its lows.
 #[derive(Clone, Copy)]
 struct Bs2b {
     a0_lo: f32,
@@ -184,8 +183,8 @@ impl Bs2b {
     }
 }
 
-/// Échos de pièce du mode Speakers : (retard en ms, gain en dB, vient du canal
-/// opposé). Les deux côtés sont décalés pour ne pas sonner « au centre ».
+/// Room echoes of the Speakers mode: (delay in ms, gain in dB, comes from the
+/// opposite channel). Both sides are offset so they don't sound "centered".
 const REFLECTIONS: [[(f32, f32, bool); 4]; 2] = [
     [(5.3, -17.0, true), (9.7, -19.0, false), (14.9, -22.0, true), (21.1, -25.0, false)],
     [(6.1, -17.0, true), (10.9, -19.0, false), (13.7, -22.0, true), (19.6, -25.0, false)],
@@ -201,16 +200,16 @@ pub struct Crossfeed {
     lo: [f32; 2],
     hi: [f32; 2],
     last_in: [f32; 2],
-    /// Signal croisé, pour le retarder.
+    /// Crossed signal, to delay it.
     cross: [[f32; RING]; 2],
-    /// Signal des échos (filtré), pour les retarder.
+    /// Echo signal (filtered), to delay it.
     room: [[f32; RING]; 2],
     room_lp: [f32; 2],
     room_hp: [f32; 2],
     pos: usize,
     lp: f32,
     hp: f32,
-    /// Part de l'effet (0 = coupé, 1 = complet), lissée pour des fondus.
+    /// Share of the effect (0 = off, 1 = full), smoothed for fades.
     amount: f32,
     coeff: f32,
 }
@@ -247,7 +246,7 @@ impl Crossfeed {
         self.delay = ((delay_ms / 1000.0 * self.sr).round() as usize).min(RING - 1);
         let samples = |ms: f32| ((ms / 1000.0 * self.sr).round() as usize).clamp(1, RING - 1);
         self.taps = REFLECTIONS.map(|side| side.map(|(ms, db, opp)| (samples(ms), 10f32.powf(db / 20.0), opp)));
-        // L'effet est coupé à ce moment : repartir de zéro n'est pas audible.
+        // The effect is off at this point: starting from zero can't be heard.
         self.lo = [0.0; 2];
         self.hi = [0.0; 2];
         self.last_in = [0.0; 2];
@@ -259,8 +258,8 @@ impl Crossfeed {
 
     #[inline]
     pub fn process(&mut self, l: f32, r: f32, mode: CrossfeedMode) -> (f32, f32) {
-        // Changement d'intensité : fondu vers l'original, bascule, puis fondu
-        // vers le nouveau réglage. Aucun clic.
+        // Strength change: fade to the original, switch, then fade to the new
+        // setting. No click.
         if mode != self.mode && self.amount < 1e-4 {
             self.set_mode(mode);
         }
@@ -284,8 +283,8 @@ impl Crossfeed {
         let mut out = [(self.hi[0] + crossed[1]) * f.gain, (self.hi[1] + crossed[0]) * f.gain];
 
         if self.mode.shape().3 {
-            // Échos : le son direct sans le grave (pas de bourdonnement) ni
-            // l'extrême aigu (des murs absorbent les aigus).
+            // Echoes: the direct sound without the lows (no boom) nor the very top
+            // end (walls absorb highs).
             for ch in 0..2 {
                 self.room_lp[ch] = (1.0 - self.lp) * input[ch] + self.lp * self.room_lp[ch];
                 self.room_hp[ch] = (1.0 - self.hp) * self.room_lp[ch] + self.hp * self.room_hp[ch];
@@ -326,22 +325,22 @@ mod tests {
 
     #[test]
     fn crossfeed_keeps_mono_and_feeds_the_other_ear() {
-        // Un son au centre garde son niveau dans les graves et perd moins de 2 dB
-        // dans les aigus (comme bs2b).
+        // A centered sound keeps its level in the lows and loses less than 2 dB in the
+        // highs (like bs2b).
         for freq in [60.0, 300.0, 1_000.0, 3_000.0, 8_000.0] {
             let mut cf = Crossfeed::new(48_000.0);
             let (l, r) = tone_level(|l, r| cf.process(l, r, CrossfeedMode::Natural), freq, 1.0, 1.0);
-            assert!(l > -2.0 && l < 0.3 && (l - r).abs() < 0.01, "mono à {freq} Hz : {l} / {r}");
+            assert!(l > -2.0 && l < 0.3 && (l - r).abs() < 0.01, "mono at {freq} Hz: {l} / {r}");
         }
-        // Son tout à gauche, dans les graves : l'oreille droite en reçoit ~4,5 dB plus bas.
+        // Sound fully on the left, in the lows: the right ear gets it ~4.5 dB lower.
         let mut cf = Crossfeed::new(48_000.0);
         let (l, r) = tone_level(|l, r| cf.process(l, r, CrossfeedMode::Natural), 60.0, 1.0, 0.0);
-        assert!((l - r - 4.5).abs() < 1.0, "gauche {l} dB, droite {r} dB");
-        // Dans les aigus, très peu passe de l'autre côté.
+        assert!((l - r - 4.5).abs() < 1.0, "left {l} dB, right {r} dB");
+        // In the highs, very little crosses over.
         let mut cf = Crossfeed::new(48_000.0);
         let (_, r) = tone_level(|l, r| cf.process(l, r, CrossfeedMode::Natural), 8_000.0, 1.0, 0.0);
-        assert!(r < -20.0, "aigus croisés : {r} dB");
-        // Coupé : le son passe tel quel.
+        assert!(r < -20.0, "crossed highs: {r} dB");
+        // Off: the sound goes through untouched.
         let mut cf = Crossfeed::new(48_000.0);
         let (l, r) = tone_level(|l, r| cf.process(l, r, CrossfeedMode::Off), 60.0, 1.0, 0.0);
         assert!(l.abs() < 0.1 && r < -60.0);
@@ -361,7 +360,7 @@ mod tests {
 
     #[test]
     fn speakers_delays_the_other_ear() {
-        // Une impulsion à gauche : à droite, rien avant le retard entre les oreilles.
+        // An impulse on the left: on the right, nothing before the delay between ears.
         let mut cf = Crossfeed::new(48_000.0);
         for _ in 0..48_000 {
             cf.process(0.0, 0.0, CrossfeedMode::Speakers);
@@ -386,8 +385,8 @@ mod tests {
             }
             prev = l;
         }
-        // Une sinus de 220 Hz à 0,5 bouge au plus de ~0,015 par échantillon.
-        assert!(worst < 0.03, "saut de {worst}");
+        // A 220 Hz sine at 0.5 moves by ~0.015 per sample at most.
+        assert!(worst < 0.03, "jump of {worst}");
     }
 
     #[test]
@@ -396,17 +395,17 @@ mod tests {
             let mut s = StationFilter::new(48_000.0);
             tone_level(|l, r| s.process(l, r, station), freq, left, right)
         };
-        // FM : rien ne change.
+        // FM: nothing changes.
         let (l, _) = run(Station::Fm, 10_000.0, 1.0, 1.0);
         assert!(l.abs() < 0.1);
-        // AM : 1 kHz passe, 10 kHz et 50 Hz sont coupés.
+        // AM: 1 kHz goes through, 10 kHz and 50 Hz are cut.
         assert!(run(Station::Am, 1_000.0, 1.0, 1.0).0.abs() < 1.0);
         assert!(run(Station::Am, 10_000.0, 1.0, 1.0).0 < -20.0);
         assert!(run(Station::Am, 50.0, 1.0, 1.0).0 < -12.0);
-        // Vieux poste : encore plus étroit.
+        // Old radio: even narrower.
         assert!(run(Station::Old, 5_000.0, 1.0, 1.0).0 < -12.0);
         assert!(run(Station::Old, 150.0, 1.0, 1.0).0 < -10.0);
-        // Mono : un son tout à gauche sort des deux côtés.
+        // Mono: a sound fully on the left comes out on both sides.
         let (l, r) = run(Station::Am, 1_000.0, 1.0, 0.0);
         assert!((l - r).abs() < 0.1);
     }

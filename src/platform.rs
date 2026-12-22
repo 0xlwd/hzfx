@@ -1,13 +1,13 @@
-//! Intégration système : zone de notification, raccourci global, démarrage avec
-//! Windows, instance unique. Sur les autres systèmes, tout est désactivé.
+//! System integration: system tray, global shortcut, launch with Windows, single
+//! instance. On other systems, all of it is disabled.
 
-/// Ce que l'utilisateur a demandé depuis l'extérieur de la fenêtre.
+/// What the user asked for from outside the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum PlatformEvent {
-    /// Ouvrir (ou ramener au premier plan) la fenêtre.
+    /// Open the window (or bring it to the front).
     Show,
-    /// Basculer Original / Radio.
+    /// Switch between Original and Radio.
     ToggleRadio,
     Quit,
 }
@@ -60,22 +60,22 @@ mod windows_impl {
         open_id: tray_icon::menu::MenuId,
         quit_id: tray_icon::menu::MenuId,
         radio_item: CheckMenuItem,
-        /// Événement nommé qu'une 2ᵉ instance déclenche pour afficher la fenêtre.
+        /// Named event that a 2nd instance triggers to show the window.
         show_event: HANDLE,
     }
 
-    /// Instance unique. Renvoie false si Radio FX tourne déjà : si `signal`, on lui
-    /// demande alors d'afficher sa fenêtre, et cette instance doit s'arrêter.
+    /// Single instance. Returns false if HzFX is already running: with `signal`, it is
+    /// then asked to show its window, and this instance must stop.
     pub fn claim_single_instance(signal: bool) -> bool {
         let name = wide(MUTEX_NAME);
-        // SAFETY : appels Win32 avec des chaînes UTF-16 terminées par un zéro.
-        // Si on obtient le mutex, il reste ouvert jusqu'à la fin du processus.
+        // SAFETY: Win32 calls with null-terminated UTF-16 strings.
+        // If we get the mutex, it stays open until the process ends.
         unsafe {
             let mutex = CreateMutexW(null(), 0, name.as_ptr());
             if GetLastError() != ERROR_ALREADY_EXISTS {
                 return true;
             }
-            // Pas à nous : on rend ce handle pour ne pas garder le mutex en vie.
+            // Not ours: give this handle back, so it doesn't keep the mutex alive.
             if !mutex.is_null() {
                 CloseHandle(mutex);
             }
@@ -90,10 +90,10 @@ mod windows_impl {
         false
     }
 
-    /// Radio FX tourne-t-il (le vrai, pas le processus de secours) ? On regarde son
-    /// événement et pas le mutex : l'ouvrir ne peut pas empêcher l'app de démarrer.
+    /// Is HzFX running (the real one, not the helper process)? This checks its event and
+    /// not the mutex: opening it can't keep the app from starting.
     pub fn main_instance_running() -> bool {
-        // SAFETY : nom UTF-16 terminé par un zéro, handle refermé aussitôt.
+        // SAFETY: null-terminated UTF-16 name, handle closed right away.
         unsafe {
             let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wide(SHOW_EVENT_NAME).as_ptr());
             if ev.is_null() {
@@ -104,12 +104,12 @@ mod windows_impl {
         }
     }
 
-    // --- Événements de l'icône, du menu et du raccourci ------------------------
+    // --- Tray icon, menu and shortcut events ------------------------------------
     //
-    // Avec la fenêtre ouverte, la boucle de la fenêtre dort tant qu'il ne lui
-    // arrive rien : un clic sur « Quit » dans le menu n'était vu qu'au prochain
-    // survol de la fenêtre. Les événements passent donc par des gestionnaires qui
-    // les rangent dans nos files, puis réveillent la fenêtre.
+    // With the window open, the window's loop sleeps as long as nothing happens to
+    // it: a click on "Quit" in the menu was only seen the next time the mouse
+    // went over the window. So events go through handlers that put them in our
+    // queues, then wake the window up.
 
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
@@ -147,7 +147,7 @@ mod windows_impl {
         }
     }
 
-    /// Fonction qui réveille la fenêtre (None quand elle se ferme).
+    /// Function that wakes the window up (None when it closes).
     pub fn set_waker(waker: Option<Waker>) {
         if let Ok(mut w) = queues().waker.lock() {
             *w = waker;
@@ -200,10 +200,10 @@ mod windows_impl {
 
             let hotkeys = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
             let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR);
-            // Si le raccourci est déjà pris par une autre app, on continue sans.
+            // If the shortcut is already taken by another app, go on without it.
             let _ = hotkeys.register(hotkey);
 
-            // SAFETY : chaîne UTF-16 terminée par un zéro ; événement à réarmement auto.
+            // SAFETY: null-terminated UTF-16 string; auto-reset event.
             let show_event = unsafe { CreateEventW(null(), 0, 0, wide(SHOW_EVENT_NAME).as_ptr()) };
 
             Ok(Self {
@@ -223,8 +223,8 @@ mod windows_impl {
             }
         }
 
-        /// Événements en attente, sans bloquer. Les messages Windows sont pompés par
-        /// la boucle de la fenêtre quand elle est ouverte, ou par `wait`.
+        /// Pending events, without blocking. Windows messages are pumped by the
+        /// window's loop when it is open, or by `wait`.
         pub fn poll(&self) -> Option<PlatformEvent> {
             let q = queues();
             if let Some(e) = try_recv(&q.menu.1) {
@@ -253,25 +253,25 @@ mod windows_impl {
                     return Some(PlatformEvent::ToggleRadio);
                 }
             }
-            // SAFETY : handle valide ou nul ; WaitForSingleObject accepte un délai nul.
+            // SAFETY: valid or null handle; WaitForSingleObject accepts a zero timeout.
             if !self.show_event.is_null() && unsafe { WaitForSingleObject(self.show_event, 0) } == WAIT_OBJECT_0 {
                 return Some(PlatformEvent::Show);
             }
             None
         }
 
-        /// Fenêtre fermée : attend le prochain événement, au plus `timeout_ms`, en
-        /// pompant les messages Windows (nécessaires à l'icône de notification et
-        /// au raccourci). None si le délai est écoulé sans événement.
-        /// Ne consomme presque rien : le thread dort tant qu'il ne se passe rien.
+        /// Window closed: waits for the next event, `timeout_ms` at most, while pumping
+        /// Windows messages (needed by the tray icon and the shortcut). None if the
+        /// time runs out without an event.
+        /// Uses almost nothing: the thread sleeps as long as nothing happens.
         pub fn wait(&self, timeout_ms: u32) -> Option<PlatformEvent> {
             if let Some(e) = self.poll() {
                 return Some(e);
             }
             let handles = [self.show_event];
             let count = if self.show_event.is_null() { 0 } else { 1 };
-            // SAFETY : tableau de `count` handles valides ; MSG est une simple
-            // structure C, initialisée à zéro puis remplie par PeekMessageW.
+            // SAFETY: array of `count` valid handles; MSG is a plain C struct,
+            // zero-initialized then filled by PeekMessageW.
             unsafe {
                 MsgWaitForMultipleObjects(count, handles.as_ptr(), 0, timeout_ms, QS_ALLINPUT);
                 let mut msg: MSG = std::mem::zeroed();
@@ -284,24 +284,24 @@ mod windows_impl {
         }
     }
 
-    /// Rend à Windows la mémoire que le processus n'utilise plus (pages du rendu
-    /// graphique, polices…). Les pages encore utiles reviennent d'elles-mêmes.
+    /// Gives back to Windows the memory the process no longer uses (rendering pages,
+    /// fonts…). Pages that are still needed come back on their own.
     pub fn trim_memory() {
-        // SAFETY : GetCurrentProcess renvoie un pseudo-handle toujours valide.
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that is always valid.
         unsafe {
             K32EmptyWorkingSet(GetCurrentProcess());
         }
     }
 
-    /// Coins arrondis de Windows 11 et fond flou « acrylique » (calculé par le
-    /// compositeur de Windows : rien de plus à charge pour l'app). Renvoie true si
-    /// le flou est actif.
+    /// Windows 11 rounded corners and "acrylic" blurred background (computed by the
+    /// Windows compositor: no extra work for the app). Returns true if the blur is
+    /// active.
     pub fn set_backdrop(window: &impl raw_window_handle::HasWindowHandle, blur: bool) -> bool {
         use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
         if let Ok(handle) = window.window_handle() {
             if let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw() {
                 let preference = DWMWCP_ROUND;
-                // SAFETY : HWND valide fourni par la fenêtre ; on passe un entier de 4 octets.
+                // SAFETY: valid HWND provided by the window; a 4-byte integer is passed.
                 unsafe {
                     DwmSetWindowAttribute(
                         w.hwnd.get() as _,
@@ -320,7 +320,7 @@ mod windows_impl {
         }
     }
 
-    // --- Boutons de lecture dans l'aperçu de la barre des tâches ---------------
+    // --- Playback buttons in the taskbar preview -------------------------------
 
     use crate::icon::Glyph;
     use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
@@ -329,20 +329,20 @@ mod windows_impl {
     use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{HICON, WNDPROC};
 
-    /// Procédure de fenêtre d'origine (celle de winit), appelée pour tout le reste.
+    /// Original window procedure (winit's), called for everything else.
     static THUMB_OLD_PROC: AtomicIsize = AtomicIsize::new(0);
-    /// Dernier bouton cliqué (0 = aucun).
+    /// Last button clicked (0 = none).
     static THUMB_CLICK: AtomicU32 = AtomicU32::new(0);
     const THUMB_PREV: u32 = 1;
     const THUMB_PLAY: u32 = 2;
     const THUMB_NEXT: u32 = 3;
 
-    /// Précédent / lecture-pause / suivant sous l'aperçu de la fenêtre, quand on
-    /// survole son icône dans la barre des tâches.
+    /// Previous / play-pause / next under the window preview, shown when hovering its
+    /// icon in the taskbar.
     pub struct ThumbBar {
         hwnd: isize,
         taskbar: Option<ITaskbarList3>,
-        /// Précédent, lecture, pause, suivant.
+        /// Previous, play, pause, next.
         icons: Vec<HICON>,
         added: bool,
         playing: Option<bool>,
@@ -355,8 +355,8 @@ mod windows_impl {
             Self { hwnd: 0, taskbar: None, icons: Vec::new(), added: false, playing: None, attempts: 0, next_try: None }
         }
 
-        /// À appeler à chaque image : installe les boutons sur la fenêtre (elle
-        /// change à chaque réouverture) et tient l'icône lecture/pause à jour.
+        /// To call on every frame: installs the buttons on the window (it changes each
+        /// time it reopens) and keeps the play/pause icon up to date.
         pub fn update(&mut self, window: &impl raw_window_handle::HasWindowHandle, playing: bool) {
             let Ok(handle) = window.window_handle() else { return };
             let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw() else { return };
@@ -367,12 +367,12 @@ mod windows_impl {
                 self.playing = None;
                 self.attempts = 0;
                 self.next_try = None;
-                // SAFETY : HWND valide de notre fenêtre ; voir `subclass`.
+                // SAFETY: valid HWND of our window; see `subclass`.
                 unsafe { subclass(HWND(hwnd as _)) };
             }
             if !self.added {
-                // La barre des tâches peut ne pas être prête juste après la création
-                // de la fenêtre : on réessaie quelques fois.
+                // The taskbar may not be ready right after the window is created: try
+                // a few times.
                 let now = Instant::now();
                 if self.attempts >= 20 || self.next_try.is_some_and(|t| now < t) {
                     return;
@@ -389,7 +389,7 @@ mod windows_impl {
                 && let Some(taskbar) = &self.taskbar
             {
                 let button = self.play_button(playing);
-                // SAFETY : appel COM sur notre fenêtre avec un tableau valide.
+                // SAFETY: COM call on our window with a valid array.
                 if unsafe { taskbar.ThumbBarUpdateButtons(HWND(self.hwnd as _), &[button]) }.is_ok() {
                     self.playing = Some(playing);
                 }
@@ -398,8 +398,8 @@ mod windows_impl {
 
         fn add_buttons(&mut self, playing: bool) -> Option<()> {
             use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-            // SAFETY : COM est déjà initialisé par winit sur ce thread (l'appel est
-            // alors sans effet) ; les autres appels portent sur des objets valides.
+            // SAFETY: COM is already initialized by winit on this thread (the call then
+            // has no effect); the other calls are on valid objects.
             unsafe {
                 if self.taskbar.is_none() {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -430,13 +430,13 @@ mod windows_impl {
     impl Drop for ThumbBar {
         fn drop(&mut self) {
             for icon in self.icons.drain(..) {
-                // SAFETY : icônes créées par nous et plus utilisées.
+                // SAFETY: icons created by us and no longer used.
                 let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyIcon(icon) };
             }
         }
     }
 
-    /// Bouton de l'aperçu cliqué depuis la dernière fois, s'il y en a un.
+    /// Preview button clicked since last time, if any.
     pub fn take_thumb_click() -> Option<crate::media::MediaCommand> {
         use crate::media::MediaCommand;
         match THUMB_CLICK.swap(0, Ordering::Relaxed) {
@@ -457,20 +457,20 @@ mod windows_impl {
 
     fn small_icon_size() -> u32 {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
-        // SAFETY : simple lecture d'une métrique système.
+        // SAFETY: simply reads a system metric.
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
         size.clamp(16, 64) as u32
     }
 
-    /// Icône Windows à partir d'un pictogramme RGBA.
+    /// Windows icon from an RGBA glyph.
     ///
     /// # Safety
-    /// Appels GDI/USER classiques ; les bitmaps intermédiaires sont libérés.
+    /// Standard GDI/USER calls; the intermediate bitmaps are freed.
     unsafe fn make_icon(glyph: Glyph, size: u32) -> Option<HICON> {
         use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
         use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
         let bgra: Vec<u8> = crate::icon::glyph_rgba(glyph, size).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-        // Masque 1 bit tout à zéro : c'est l'alpha de l'image couleur qui compte.
+        // All-zero 1-bit mask: the alpha of the color image is what counts.
         let mask_bits = vec![0u8; (size.div_ceil(16) * 2 * size) as usize];
         unsafe {
             let color = CreateBitmap(size as i32, size as i32, 1, 32, Some(bgra.as_ptr().cast()));
@@ -483,24 +483,24 @@ mod windows_impl {
         }
     }
 
-    /// Minuterie des animations pendant qu'on déplace ou redimensionne la fenêtre.
+    /// Timer for the animations while the window is moved or resized.
     const MOVE_TIMER: usize = 0x5246;
 
-    /// Intercepte les clics sur les boutons de l'aperçu (WM_COMMAND / THBN_CLICKED)
-    /// et laisse tout le reste à la procédure de fenêtre de winit.
+    /// Intercepts clicks on the preview buttons (WM_COMMAND / THBN_CLICKED) and leaves
+    /// everything else to winit's window procedure.
     ///
-    /// Pendant un déplacement, Windows garde la main et la boucle de l'app est
-    /// bloquée : ses images programmées n'arrivent plus, et l'animation n'avance que
-    /// quand la souris bouge. Les minuteries de Windows, elles, continuent : on s'en
-    /// sert pour redessiner, seulement le temps du déplacement.
+    /// During a move, Windows keeps control and the app's loop is blocked: its
+    /// scheduled frames no longer arrive, and the animation only advances when the
+    /// mouse moves. Windows timers keep running, though: one is used to redraw, only
+    /// for the length of the move.
     ///
     /// # Safety
-    /// `hwnd` doit être une fenêtre valide de ce processus.
+    /// `hwnd` must be a valid window of this process.
     unsafe fn subclass(hwnd: HWND) {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
         let ours = thumb_proc as usize as isize;
         let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours) };
-        // Jamais notre propre procédure comme « ancienne » : ce serait une boucle.
+        // Never our own procedure as the "previous" one: that would be a loop.
         if old != 0 && old != ours {
             THUMB_OLD_PROC.store(old, Ordering::Relaxed);
         }
@@ -511,10 +511,10 @@ mod windows_impl {
         use windows::Win32::UI::WindowsAndMessaging::{
             CallWindowProcW, DefWindowProcW, KillTimer, SetTimer, WM_COMMAND, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_TIMER,
         };
-        // SAFETY : `hwnd` est la fenêtre qui reçoit ce message.
+        // SAFETY: `hwnd` is the window receiving this message.
         unsafe {
             match msg {
-                // 10 ms demandées : Windows arrondit à environ 60 images par seconde.
+                // 10 ms requested: Windows rounds it to about 60 frames per second.
                 WM_ENTERSIZEMOVE => {
                     SetTimer(Some(hwnd), MOVE_TIMER, 10, None);
                 }
@@ -533,8 +533,8 @@ mod windows_impl {
             return LRESULT(0);
         }
         let old = THUMB_OLD_PROC.load(Ordering::Relaxed);
-        // SAFETY : `old` est la procédure d'origine de la fenêtre (non nulle,
-        // vérifié dans `subclass`) ; sinon, traitement par défaut.
+        // SAFETY: `old` is the window's original procedure (non-null, checked in
+        // `subclass`); otherwise, default handling.
         unsafe {
             if old == 0 {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -544,16 +544,16 @@ mod windows_impl {
         }
     }
 
-    // --- Extinction du PC ------------------------------------------------------
+    // --- PC shutdown -----------------------------------------------------------
     //
-    // Windows prévient les fenêtres, puis arrête les programmes sans attendre.
-    // Fenêtre fermée, Radio FX n'en a pas à lui : on en garde une, cachée, juste
-    // pour ce message. Pas une fenêtre « message-only » : elles ne le reçoivent pas.
+    // Windows notifies windows, then stops programs without waiting. With its
+    // window closed, HzFX has none of its own: a hidden one is kept just for this
+    // message. Not a message-only window: those don't receive it.
 
     static ON_SESSION_END: OnceLock<fn()> = OnceLock::new();
 
-    /// Appelle `on_end` quand Windows s'éteint, redémarre ou ferme la session.
-    /// Renvoie la fenêtre cachée (0 si elle n'a pas pu être créée).
+    /// Calls `on_end` when Windows shuts down, restarts or closes the session.
+    /// Returns the hidden window (0 if it couldn't be created).
     pub fn spawn_shutdown_watcher(on_end: fn()) -> isize {
         use windows_sys::Win32::System::Threading::SetProcessShutdownParameters;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -562,10 +562,10 @@ mod windows_impl {
         let _ = ON_SESSION_END.set(on_end);
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new().name("shutdown".into()).spawn(move || {
-            // SAFETY : fenêtre d'une classe standard, créée et gérée par ce thread.
+            // SAFETY: window of a standard class, created and handled by this thread.
             unsafe {
-                // Prévenu avant les autres programmes (0x3FF : les premiers) : l'app
-                // de musique tourne encore, on peut lui remettre son volume.
+                // Notified before the other programs (0x3FF: the first ones): the
+                // music app is still running, so its volume can be restored.
                 SetProcessShutdownParameters(0x3FF, 0);
                 let hwnd = CreateWindowExW(
                     WS_EX_TOOLWINDOW,
@@ -608,10 +608,10 @@ mod windows_impl {
     ) -> isize {
         use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION};
         match msg {
-            // On ne s'oppose jamais à l'extinction.
+            // Never stand in the way of the shutdown.
             WM_QUERYENDSESSION => 1,
             WM_ENDSESSION => {
-                // 0 : l'extinction a été annulée, on continue normalement.
+                // 0: the shutdown was canceled, carry on normally.
                 if wparam != 0
                     && let Some(on_end) = ON_SESSION_END.get()
                 {
@@ -619,7 +619,7 @@ mod windows_impl {
                 }
                 0
             }
-            // SAFETY : mêmes arguments que ceux reçus de Windows.
+            // SAFETY: same arguments as the ones received from Windows.
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
     }
@@ -637,11 +637,11 @@ mod windows_impl {
                 CALLS.fetch_add(1, Ordering::SeqCst);
             });
             assert_ne!(hwnd, 0);
-            // SAFETY : fenêtre valide, gardée en vie par son thread.
+            // SAFETY: valid window, kept alive by its thread.
             let send = |msg, wparam| unsafe { SendMessageW(hwnd as _, msg, wparam, 0) };
             assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
             send(WM_ENDSESSION, 0);
-            assert_eq!(CALLS.load(Ordering::SeqCst), 0, "extinction annulée");
+            assert_eq!(CALLS.load(Ordering::SeqCst), 0, "canceled shutdown");
             send(WM_ENDSESSION, 1);
             assert_eq!(CALLS.load(Ordering::SeqCst), 1);
         }
@@ -650,7 +650,7 @@ mod windows_impl {
         fn animations_keep_a_timer_only_while_the_window_moves() {
             use windows::Win32::UI::WindowsAndMessaging::{WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_TIMER};
             use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
-            // SAFETY : fenêtre cachée créée, utilisée et détruite par ce thread.
+            // SAFETY: hidden window created, used and destroyed by this thread.
             unsafe {
                 let raw = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null());
                 assert!(!raw.is_null());
@@ -668,7 +668,7 @@ mod windows_impl {
                 let send = |msg| thumb_proc(HWND(raw as _), msg, WPARAM(0), LPARAM(0));
                 assert_eq!(ticks(), 0);
                 send(WM_ENTERSIZEMOVE);
-                assert!(ticks() >= 5, "la minuterie doit tourner pendant le déplacement");
+                assert!(ticks() >= 5, "the timer must run during the move");
                 send(WM_EXITSIZEMOVE);
                 assert_eq!(ticks(), 0);
                 DestroyWindow(raw);
@@ -676,43 +676,43 @@ mod windows_impl {
         }
     }
 
-    /// Termine le processus tout de suite, sans décharger les bibliothèques une à
-    /// une. À n'appeler qu'une fois tout sauvé et arrêté.
+    /// Ends the process right away, without unloading the libraries one by one. Only
+    /// call it once everything is saved and stopped.
     pub fn exit_now() -> ! {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        // SAFETY : termine notre propre processus ; rien ne reste à écrire.
+        // SAFETY: ends our own process; nothing is left to write.
         unsafe { TerminateProcess(GetCurrentProcess(), 0) };
         std::process::exit(0)
     }
 
-    /// Heure locale (0 à 23).
+    /// Local hour (0 to 23).
     pub fn local_hour() -> Option<u8> {
-        // SAFETY : GetLocalTime remplit simplement la structure passée.
+        // SAFETY: GetLocalTime simply fills the struct it is given.
         let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
         unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
         Some(t.wHour as u8)
     }
 
-    /// Lit le volume de la sortie par défaut toutes les 500 ms (pour la loudness).
+    /// Reads the volume of the default output every 500 ms (for the loudness).
     pub fn spawn_volume_watcher(params: std::sync::Arc<crate::params::Params>) {
         use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
         use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
         use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
         let _ = std::thread::Builder::new().name("volume".into()).spawn(move || {
-            // SAFETY : initialisation COM de ce thread, puis appels COM classiques sur
-            // des interfaces obtenues de Windows (comptage de références géré par `windows`).
+            // SAFETY: COM initialization of this thread, then standard COM calls on
+            // interfaces obtained from Windows (reference counting handled by `windows`).
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let enumerator: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(500));
-                    // Rien à lire tant que la loudness est coupée.
+                    // Nothing to read while the loudness is off.
                     if !params.loudness.load(std::sync::atomic::Ordering::Relaxed) {
                         continue;
                     }
                     let db = enumerator.as_ref().and_then(|e| {
-                        // La sortie par défaut peut changer : on la redemande à chaque fois.
+                        // The default output can change: ask for it every time.
                         let device = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
                         let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
                         if volume.GetMute().map(|m| m.as_bool()).unwrap_or(false) {
@@ -783,7 +783,7 @@ mod fallback {
 
     pub fn set_waker(_waker: Option<Box<dyn Fn() + Send + Sync>>) {}
 
-    /// Boutons de l'aperçu de la barre des tâches : Windows seulement.
+    /// Taskbar preview buttons: Windows only.
     pub struct ThumbBar;
 
     impl ThumbBar {
@@ -798,9 +798,9 @@ mod fallback {
         None
     }
 
-    /// Heure locale (0 à 23).
+    /// Local hour (0 to 23).
     pub fn local_hour() -> Option<u8> {
-        // SAFETY : time et localtime_r lisent l'heure et remplissent `tm`.
+        // SAFETY: time and localtime_r read the time and fill `tm`.
         unsafe {
             let now = libc::time(std::ptr::null_mut());
             let mut tm: libc::tm = std::mem::zeroed();

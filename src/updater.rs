@@ -1,18 +1,18 @@
-//! Mise à jour automatique depuis la release « latest » du dépôt GitHub.
+//! Updates from the "latest" release of the GitHub repo.
 //!
-//! La CI écrit le commit du build dans les notes de la release. L'app compare ce
-//! commit au sien ; s'il diffère, elle propose la mise à jour. Pour l'installer :
-//! téléchargement, renommage de l'exe en cours (Windows l'autorise), copie du
-//! nouveau à sa place, puis relance.
+//! The CI writes the commit of the build in the release notes. The app compares it
+//! with its own; if they differ, it offers the update. To install it: download,
+//! rename the running exe (Windows allows it), copy the new one in its place, then
+//! restart.
 //!
-//! Pas de bibliothèque HTTP : on utilise `curl.exe`, livré avec Windows 10 et 11.
-//! La release doit être publique (un dépôt privé renvoie « introuvable »).
+//! No HTTP library: it uses `curl.exe`, which comes with Windows 10 and 11.
+//! The release must be public (a private repo answers "not found").
 
 use std::sync::{Arc, Mutex};
 
-/// Commit de ce build (voir build.rs).
+/// Commit of this build (see build.rs).
 pub const COMMIT: &str = env!("RADIO_FX_COMMIT");
-/// Release suivie : « latest » (branche main) ou « experimental ».
+/// Release followed: "latest" (main branch) or "experimental".
 pub const CHANNEL: &str = env!("RADIO_FX_CHANNEL");
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,24 +22,24 @@ pub enum UpdateState {
     UpToDate,
     Available { url: String },
     Downloading,
-    /// Nouvel exe en place : il reste à relancer.
+    /// New exe in place: all that's left is to restart.
     Installed,
-    /// Vérification impossible (hors ligne, dépôt privé…).
+    /// Can't check (offline, private repo…).
     Unavailable(String),
     Failed(String),
 }
 
-/// L'app reste souvent ouverte des jours dans la zone de notification.
+/// The app often stays open for days in the system tray.
 #[cfg(windows)]
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 pub struct Updater {
     state: Arc<Mutex<UpdateState>>,
-    /// Version gardée lors de la dernière mise à jour (son commit).
+    /// Version kept during the last update (its commit).
     previous: Option<String>,
 }
 
-/// La version gardée, si on peut y revenir : pas celle qui tourne déjà.
+/// The version kept, if we can go back to it: not the one already running.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> {
     let commit = saved.trim();
@@ -47,7 +47,7 @@ fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> 
     (valid && commit != current && exe_size >= MIN_EXE_BYTES).then(|| commit.to_string())
 }
 
-/// En dessous, l'exe est incomplet.
+/// Below this, the exe is incomplete.
 #[cfg_attr(not(windows), allow(dead_code))]
 const MIN_EXE_BYTES: u64 = 1_000_000;
 
@@ -67,9 +67,9 @@ impl Updater {
                     let result = imp::check();
                     {
                         let mut state = s.lock().unwrap_or_else(|e| e.into_inner());
-                        // Une installation en cours ou finie n'est pas à recommencer.
+                        // An installation in progress or done must not start again.
                         let busy = matches!(*state, UpdateState::Downloading | UpdateState::Installed);
-                        // Hors ligne au moment du contrôle : on garde ce qu'on savait.
+                        // Offline at the time of the check: keep what we knew.
                         let lost = matches!((&*state, &result), (UpdateState::Available { .. }, UpdateState::Unavailable(_)));
                         if !busy && !lost {
                             *state = result;
@@ -95,13 +95,13 @@ impl Updater {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Commit (court) de la version précédente, si on peut y revenir.
+    /// Commit (short) of the previous version, if we can go back to it.
     pub fn previous(&self) -> Option<&str> {
         self.previous.as_deref().map(|c| &c[..7])
     }
 
-    /// Remet la version précédente en place. L'app se relance ensuite, comme après
-    /// une mise à jour.
+    /// Puts the previous version back. The app then restarts, as after an
+    /// update.
     pub fn go_back(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if self.previous.is_none() || matches!(*state, UpdateState::Downloading | UpdateState::Installed) {
@@ -117,7 +117,7 @@ impl Updater {
         *state = result;
     }
 
-    /// Télécharge et met en place la nouvelle version, en tâche de fond.
+    /// Downloads and installs the new version, in the background.
     pub fn install(&self) {
         let UpdateState::Available { url } = self.state() else { return };
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = UpdateState::Downloading;
@@ -134,7 +134,7 @@ impl Updater {
         });
     }
 
-    /// Relance l'exe (après installation). L'appelant doit ensuite quitter.
+    /// Restarts the exe (after installation). The caller must then quit.
     pub fn relaunch() -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         std::process::Command::new(exe)
@@ -145,7 +145,7 @@ impl Updater {
     }
 }
 
-/// Depuis le JSON de la release : (commit noté dans la description, lien de l'exe).
+/// From the release JSON: (commit noted in the description, link to the exe).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_release(json: &str) -> Result<(String, String), &'static str> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "Unreadable response.")?;
@@ -169,7 +169,7 @@ mod imp {
     use std::process::Command;
 
     const API: &str = concat!("https://api.github.com/repos/0xlwd/radio-fx/releases/tags/", env!("RADIO_FX_CHANNEL"));
-    /// Empêche curl d'ouvrir une console.
+    /// Keeps curl from opening a console.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
@@ -223,8 +223,8 @@ mod imp {
         if size < MIN_EXE_BYTES {
             return Err("Downloaded file is incomplete.".into());
         }
-        // Pas de place ou dossier protégé : la mise à jour passe quand même, sans
-        // retour en arrière possible.
+        // No space or protected folder: the update still goes through, without a way
+        // back.
         if let Err(e) = keep_current(&exe) {
             crate::crashlog::log(&format!("previous version not kept: {e}"));
         }
@@ -233,8 +233,8 @@ mod imp {
         Ok(())
     }
 
-    /// Met `new` à la place de l'exe en cours. Windows interdit de l'écraser, mais
-    /// autorise de le renommer.
+    /// Puts `new` in place of the running exe. Windows forbids overwriting it, but
+    /// allows renaming it.
     fn replace_exe(exe: &std::path::Path, new: &std::path::Path) -> Result<(), String> {
         let old = old_path(exe);
         let _ = std::fs::remove_file(&old);
@@ -247,15 +247,15 @@ mod imp {
         Ok(())
     }
 
-    /// (exe gardé, fichier qui note son commit). Une seule version, remplacée à
-    /// chaque mise à jour, dans le dossier des réglages.
+    /// (exe kept, file that notes its commit). A single version, replaced on every
+    /// update, in the settings folder.
     fn previous_paths() -> Option<(PathBuf, PathBuf)> {
         crate::config::dir().map(|d| (d.join("previous.exe"), d.join("previous.txt")))
     }
 
     fn keep_current(exe: &std::path::Path) -> std::io::Result<()> {
         let Some((copy, note)) = previous_paths() else { return Ok(()) };
-        // La note en dernier : sans elle, une copie coupée au milieu ne compte pas.
+        // The note last: without it, a copy cut halfway doesn't count.
         let _ = std::fs::remove_file(&note);
         std::fs::copy(exe, &copy)?;
         std::fs::write(&note, COMMIT)
@@ -287,7 +287,7 @@ mod imp {
             std::fs::write(&new, "deux").unwrap();
             replace_exe(&exe, &new).unwrap();
             assert_eq!(std::fs::read_to_string(&exe).unwrap(), "deux");
-            // Fichier source absent : l'app reste comme elle était.
+            // Missing source file: the app stays as it was.
             assert!(replace_exe(&exe, &dir.join("absent.exe")).is_err());
             assert_eq!(std::fs::read_to_string(&exe).unwrap(), "deux");
             let _ = std::fs::remove_dir_all(&dir);

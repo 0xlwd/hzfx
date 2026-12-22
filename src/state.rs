@@ -1,5 +1,5 @@
-//! État de l'application qui survit à la fermeture de la fenêtre : moteur audio,
-//! réglages, périphériques, intégration système.
+//! Application state that survives closing the window: audio engine, settings,
+//! devices, system integration.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use crate::platform::{self, Platform};
 use crate::tracks::{track_key, TrackLevels};
 use crate::updater::Updater;
 
-/// Délai entre le dernier changement de réglage et l'écriture sur disque.
+/// Delay between the last settings change and the write to disk.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 
 pub struct Core {
@@ -28,52 +28,52 @@ pub struct Core {
     pub status: String,
     pub platform: Option<Platform>,
     pub autostart: bool,
-    /// Index de la couleur d'accent (voir `ui::ACCENTS`).
+    /// Index of the accent color (see `ui::ACCENTS`).
     pub accent: usize,
     pub user_eq: FilterSet,
     pub headphone: FilterSet,
     pub headphone_source: Option<String>,
-    /// Remarques du dernier import APO (lignes non reprises…).
+    /// Notes from the last APO import (lines not imported…).
     pub import_notes: Vec<String>,
     pub custom_presets: Vec<CustomPreset>,
-    /// Fond transparent flou demandé (Windows).
+    /// Blurred transparent background requested (Windows).
     pub translucent: bool,
     pub follow_default: bool,
     pub per_output: bool,
     profiles: Vec<OutputProfile>,
-    /// Prochaine tentative de reconnexion après la perte d'un périphérique.
+    /// Next reconnection attempt after losing a device.
     reconnect_at: Option<Instant>,
     last_default: Option<String>,
     last_default_check: Instant,
-    /// Demande de fermeture complète (et pas seulement de la fenêtre).
+    /// Request to quit completely (not just close the window).
     pub quit: bool,
-    /// Morceau en cours, lu en tâche de fond.
+    /// Current song, read in the background.
     pub media: Media,
-    /// Vérification et installation des mises à jour.
+    /// Checks for and installs updates.
     pub updater: Updater,
-    /// Fenêtre en mode compact (gardé si on ferme puis rouvre la fenêtre).
+    /// Window in compact mode (kept if the window is closed then reopened).
     pub mini: bool,
-    /// Panneau latéral ouvert, et onglet affiché.
+    /// Side panel open, and tab displayed.
     pub panel_open: bool,
     pub panel_tab: usize,
-    /// Visualiseur plein écran.
+    /// Fullscreen visualizer.
     pub visualizer: bool,
-    /// Preset Night automatique : réglages à remettre le matin, état actuel
-    /// (None = pas encore décidé depuis le lancement) et dernière vérification.
+    /// Automatic Night preset: settings to restore in the morning, current state
+    /// (None = not decided yet since launch) and last check.
     night_restore: Option<Tone>,
-    /// Derniers réglages perso, pour le preset « Custom ».
+    /// Last custom settings, for the "Custom" preset.
     pub custom_tone: Option<Tone>,
     night_active: Option<bool>,
     night_check: Option<Instant>,
-    /// Capture directe d'une app de musique au lieu du câble virtuel (Windows).
+    /// Direct capture of a music app instead of the virtual cable (Windows).
     pub direct: bool,
-    /// App capturée (identifiant de `direct::MUSIC_APPS`).
+    /// Captured app (id from `direct::MUSIC_APPS`).
     pub direct_app: String,
-    /// Apps proposées dans la liste des entrées : (identifiant, nom).
+    /// Apps offered in the input list: (id, name).
     pub direct_choices: Vec<(&'static str, &'static str)>,
     #[cfg_attr(not(windows), allow(dead_code))]
     restore_check: Instant,
-    /// Volume retenu de chaque morceau, et morceau en cours (empreinte).
+    /// Remembered loudness of each song, and current song (fingerprint).
     levels: TrackLevels,
     track: Option<u64>,
     saved: Config,
@@ -133,8 +133,8 @@ impl Core {
             p.set_radio_checked(settings.radio_on);
         }
         platform::spawn_volume_watcher(core.params.clone());
-        // Fermeture brutale pendant la capture directe : on repasse au câble pour
-        // ne pas replanter à chaque lancement.
+        // Abrupt close during the direct capture: go back to the cable, to avoid
+        // crashing again at every launch.
         #[cfg(windows)]
         let fell_back = crate::direct::crashed_last_time() && core.direct;
         #[cfg(not(windows))]
@@ -143,7 +143,7 @@ impl Core {
             core.direct = false;
             crate::crashlog::log("direct capture crashed last time: back to the cable");
         }
-        // Un arrêt brutal pendant la capture directe a pu laisser Spotify très bas.
+        // An abrupt stop during the direct capture may have left Spotify very low.
         #[cfg(windows)]
         if !core.direct {
             crate::direct::restore_volumes_now();
@@ -166,13 +166,13 @@ impl Core {
     }
 
     pub fn refresh_devices(&mut self) {
-        // Garde la sélection actuelle si elle existe encore, sinon la dernière sauvée.
+        // Keep the current selection if it still exists, else the last saved one.
         let want_in = self.sel_in.map(|i| self.inputs[i].name.clone()).or(self.saved.input.clone());
         let want_out = self.sel_out.map(|i| self.outputs[i].name.clone()).or(self.saved.output.clone());
         self.engine = None;
         self.inputs = audio::list_inputs();
         self.outputs = audio::list_outputs();
-        // Câble virtuel : VB-CABLE sur Windows, BlackHole sur Mac.
+        // Virtual cable: VB-CABLE on Windows, BlackHole on Mac.
         let is_cable = |n: &str| {
             let n = n.to_lowercase();
             n.contains("cable") || n.contains("blackhole")
@@ -181,19 +181,19 @@ impl Core {
             name.as_ref().and_then(|n| list.iter().position(|d| &d.name == n))
         };
 
-        // D'abord les périphériques choisis la dernière fois, sinon on devine.
+        // First the devices chosen last time, otherwise guess.
         self.sel_in = find(&self.inputs, &want_in)
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("cable output")))
             .or_else(|| self.inputs.iter().position(|d| d.name.to_lowercase().contains("blackhole")))
             .or_else(|| self.inputs.iter().position(|d| is_cable(&d.name)));
 
-        // Windows sans câble virtuel : capture directe, rien à installer.
+        // Windows without a virtual cable: direct capture, nothing to install.
         #[cfg(windows)]
         if self.sel_in.is_none() && !self.direct {
             self.direct = true;
             crate::crashlog::log("no virtual cable: direct capture");
         }
-        // Apps de musique proposées : Spotify, celle choisie, et celles lancées.
+        // Music apps offered: Spotify, the chosen one, and those running.
         #[cfg(windows)]
         {
             use crate::direct::{app_by_id, running_apps, MUSIC_APPS};
@@ -207,8 +207,8 @@ impl Core {
             .or_else(|| find(&self.outputs, &default_out))
             .or_else(|| self.outputs.iter().position(|d| !is_cable(&d.name)));
 
-        // Casque débranché : une autre sortie prend le relais. Avec les réglages
-        // par sortie, elle ne doit pas garder ceux du casque.
+        // Headphones unplugged: another output takes over. With per-output
+        // settings, it must not keep the ones for the headphones.
         if self.per_output
             && let (Some(old), Some(new)) = (want_out, self.current_output_name())
             && old != new
@@ -261,7 +261,7 @@ impl Core {
         self.reconnect_at = None;
     }
 
-    /// Arrête le moteur si un périphérique a disparu, et prévoit une reconnexion.
+    /// Stops the engine if a device is gone, and schedules a reconnection.
     pub fn check_engine(&mut self) {
         let Some(engine) = &self.engine else { return };
         let output_lost = engine.output_failed.load(Ordering::Relaxed);
@@ -280,7 +280,7 @@ impl Core {
         }
     }
 
-    /// Pourquoi la capture directe s'est arrêtée (presque toujours : app fermée).
+    /// Why the direct capture stopped (almost always: app closed).
     fn direct_failure(&self) -> String {
         #[cfg(windows)]
         if let Some(st) = self.direct_status() {
@@ -289,20 +289,20 @@ impl Core {
         format!("{} was closed. Waiting for it to come back…", self.direct_app_name())
     }
 
-    /// Retient le volume du morceau qui se termine.
+    /// Remembers the loudness of the song that is ending.
     pub fn finish_track(&mut self) {
         let Some(key) = self.track.take() else { return };
-        // La mesure doit être celle de ce morceau, pas du précédent.
+        // The measurement must be for this song, not the previous one.
         if self.meters.track_epoch.load(Ordering::Acquire) == self.params.track().0 {
             self.levels.remember(key, self.meters.track_lufs.get(), self.meters.track_secs.get());
         }
     }
 
-    /// Suit les changements de morceau, pour l'auto volume. En capture directe
-    /// seulement : avec le câble, le lecteur affiché n'est pas toujours ce qu'on entend.
+    /// Follows song changes, for the auto volume. In direct capture only: with the
+    /// cable, the player displayed isn't always what is being heard.
     fn follow_track(&mut self) {
         let now = self.media.with(|np| np.map(|n| track_key(&n.title, &n.artist)));
-        // Rien à l'écran (app fermée, lecture qui charge) : on garde le morceau.
+        // Nothing on screen (app closed, playback loading): keep the song.
         let Some(key) = now.filter(|_| self.direct) else {
             if !self.direct && self.track.take().is_some() {
                 self.params.set_track(None);
@@ -316,7 +316,7 @@ impl Core {
         }
     }
 
-    /// À appeler régulièrement (UI ou zone de notification).
+    /// To call regularly (UI or system tray).
     pub fn tick(&mut self) {
         self.check_engine();
         self.follow_track();
@@ -330,8 +330,8 @@ impl Core {
             self.last_default_check = now;
             self.follow_default_output();
         }
-        // Volume de Spotify à remettre (capture directe arrêtée, ou Spotify qui
-        // n'était pas lancé au moment de l'arrêt).
+        // Spotify's volume to restore (direct capture stopped, or Spotify wasn't
+        // running when it stopped).
         #[cfg(windows)]
         if !self.direct && now.duration_since(self.restore_check) >= Duration::from_secs(5) {
             self.restore_check = now;
@@ -345,9 +345,9 @@ impl Core {
         }
     }
 
-    /// Preset Night automatique. On n'agit qu'aux changements (début et fin de la
-    /// nuit) : si l'utilisateur choisit un autre preset pendant la nuit, on le
-    /// laisse, et on ne remet pas les réglages de la veille le matin.
+    /// Automatic Night preset. It only acts on changes (start and end of the night): if
+    /// the user picks another preset during the night, it is left alone, and the
+    /// previous day's settings aren't restored in the morning.
     fn update_night_mode(&mut self) {
         let s = self.settings;
         let night_tone = PRESETS[NIGHT_PRESET].tone;
@@ -361,8 +361,8 @@ impl Core {
                 }
             }
             (false, _) => {
-                // Matin (ou mode coupé) : on remet les réglages d'avant, seulement
-                // si le preset Night est toujours en place.
+                // Morning (or mode turned off): restore the previous settings, only if
+                // the Night preset is still in place.
                 if let Some(tone) = self.night_restore.take()
                     && s.tone().close_to(&night_tone) {
                         self.set_settings(s.with_tone(tone));
@@ -373,7 +373,7 @@ impl Core {
         self.night_active = Some(in_window);
     }
 
-    /// Capture directe de l'app `id`, ou câble virtuel (None).
+    /// Direct capture of app `id`, or virtual cable (None).
     pub fn set_direct(&mut self, app: Option<&str>) {
         crate::crashlog::log(&format!("direct capture: {}", app.unwrap_or("off")));
         self.direct = app.is_some() && cfg!(windows);
@@ -386,7 +386,7 @@ impl Core {
         self.mark_dirty();
     }
 
-    /// Nom de l'app capturée.
+    /// Name of the captured app.
     pub fn direct_app_name(&self) -> String {
         #[cfg(windows)]
         return crate::direct::app_by_id(&self.direct_app).name.to_string();
@@ -394,7 +394,7 @@ impl Core {
         return self.direct_app.clone();
     }
 
-    /// Morceau d'identifiant du lecteur Windows de l'app capturée.
+    /// Part of the id of the captured app's Windows media player.
     fn direct_media_key(&self) -> String {
         #[cfg(windows)]
         return crate::direct::app_by_id(&self.direct_app).media_key.to_string();
@@ -402,19 +402,19 @@ impl Core {
         return self.direct_app.clone();
     }
 
-    /// État de la capture directe, à afficher.
+    /// Status of the direct capture, to display.
     #[cfg(windows)]
     pub fn direct_status(&self) -> Option<crate::direct::DirectStatus> {
         let capture = self.engine.as_ref()?.direct.as_ref()?;
         capture.status.lock().ok().map(|s| s.clone())
     }
 
-    /// À appeler quand on change les réglages du mode nuit : réévalue tout de suite.
+    /// To call when the night mode settings change: evaluates again right away.
     pub fn night_settings_changed(&mut self) {
         self.night_check = None;
     }
 
-    /// Si la sortie par défaut du système change (casque → enceintes…), on suit.
+    /// If the system default output changes (headphones → speakers…), follow it.
     fn follow_default_output(&mut self) {
         let Some(name) = audio::default_output_name() else { return };
         let lower = name.to_lowercase();
@@ -423,7 +423,7 @@ impl Core {
         }
         let first = self.last_default.is_none();
         self.last_default = Some(name.clone());
-        // Au démarrage, on garde la sortie choisie dans l'app.
+        // At startup, keep the output chosen in the app.
         if first || self.current_output_name().as_deref() == Some(name.as_str()) {
             return;
         }
@@ -441,8 +441,8 @@ impl Core {
         self.sel_out.and_then(|i| self.outputs.get(i)).map(|d| d.name.clone())
     }
 
-    /// Change de sortie ; avec les réglages par sortie, range ceux de l'ancienne
-    /// et reprend ceux de la nouvelle.
+    /// Changes the output; with per-output settings, stores the ones of the old output
+    /// and loads the ones of the new one.
     pub fn switch_output(&mut self, index: usize) {
         if self.per_output
             && let Some(old) = self.current_output_name()
@@ -456,7 +456,7 @@ impl Core {
         self.start();
     }
 
-    /// Range les réglages actuels comme ceux de la sortie `output`.
+    /// Stores the current settings as the ones of the `output` output.
     fn store_profile(&mut self, output: String) {
         let profile = OutputProfile {
             output: output.clone(),
@@ -482,8 +482,8 @@ impl Core {
             self.set_user_eq(p.user_eq);
             self.set_headphone(p.headphone, p.headphone_source);
         } else if self.headphone.enabled && !self.headphone.bands.is_empty() {
-            // Première fois sur cette sortie : la correction d'un casque n'a pas de
-            // sens ailleurs. Elle reste importée, il suffit de la réactiver.
+            // First time on this output: a headphone correction makes no sense
+            // elsewhere. It stays imported, and only needs to be turned back on.
             let mut set = self.headphone.clone();
             set.enabled = false;
             let source = self.headphone_source.clone();
@@ -546,7 +546,7 @@ impl Core {
         self.mark_dirty();
     }
 
-    /// Importe une config Equalizer APO comme correction casque.
+    /// Imports an Equalizer APO config as the headphone correction.
     pub fn import_apo(&mut self, path: &std::path::Path) {
         match crate::apo::import_file(path) {
             Ok(import) => {
@@ -615,7 +615,7 @@ impl Core {
         }
     }
 
-    /// Écrit la config si elle a changé, au plus tôt une seconde après le dernier changement.
+    /// Writes the config if it changed, at the earliest one second after the last change.
     pub fn save_if_due(&mut self) {
         if self.dirty_since.is_some_and(|t| t.elapsed() >= SAVE_DELAY) {
             self.save_now();
@@ -634,7 +634,7 @@ impl Core {
     }
 }
 
-/// Heure `hour` dans la plage [start, end[, qui peut passer minuit (23 h → 7 h).
+/// Is `hour` in the [start, end) range, which may cross midnight (23:00 → 7:00)?
 fn is_night(hour: u8, start: u8, end: u8) -> bool {
     match start.cmp(&end) {
         std::cmp::Ordering::Less => hour >= start && hour < end,

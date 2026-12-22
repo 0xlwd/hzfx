@@ -1,17 +1,17 @@
-//! Mémoire du volume de chaque morceau : à la prochaine écoute, l'auto volume part
-//! directement au bon niveau au lieu de le chercher pendant 10 à 20 secondes.
+//! Remembers the loudness of each song: the next time it plays, the auto volume goes
+//! straight to the right level instead of looking for it for 10 to 20 seconds.
 //!
-//! Tout reste sur l'ordinateur (`track_levels.txt`), et le fichier ne contient que
-//! des empreintes : on ne peut pas y lire les titres écoutés.
+//! Everything stays on the computer (`track_levels.txt`), and the file only contains
+//! fingerprints: the titles played can't be read from it.
 
 use std::path::PathBuf;
 
-/// Morceaux gardés, les plus anciens sortent d'abord (environ 100 Ko).
+/// Songs kept; the oldest go first (about 100 KB).
 const MAX_TRACKS: usize = 4_000;
-/// En dessous, la mesure ne représente pas le morceau.
+/// Below this, the measurement doesn't represent the song.
 const MIN_SECONDS: f32 = 45.0;
 
-/// Empreinte d'un morceau (FNV-1a) : la même d'un lancement et d'une version à l'autre.
+/// Fingerprint of a song (FNV-1a): the same across launches and versions.
 pub fn track_key(title: &str, artist: &str) -> u64 {
     let bytes = title.bytes().chain([1]).chain(artist.bytes());
     bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
@@ -19,7 +19,7 @@ pub fn track_key(title: &str, artist: &str) -> u64 {
 
 #[derive(Default)]
 pub struct TrackLevels {
-    /// (empreinte, volume moyen en LUFS), du plus ancien au plus récent.
+    /// (fingerprint, average loudness in LUFS), from the oldest to the most recent.
     levels: Vec<(u64, f32)>,
 }
 
@@ -50,7 +50,7 @@ impl TrackLevels {
         self.levels.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
     }
 
-    /// Retient la mesure si elle est assez longue. Renvoie true si elle est gardée.
+    /// Remembers the measurement if it is long enough. Returns true if it was kept.
     fn insert(&mut self, key: u64, lufs: f32, seconds: f32) -> bool {
         if seconds < MIN_SECONDS || !(-50.0..=6.0).contains(&lufs) {
             return false;
@@ -62,7 +62,7 @@ impl TrackLevels {
         true
     }
 
-    /// Comme `insert`, et l'écrit sur le disque.
+    /// Like `insert`, and writes it to disk.
     pub fn remember(&mut self, key: u64, lufs: f32, seconds: f32) {
         if self.insert(key, lufs, seconds)
             && let Some(p) = path()

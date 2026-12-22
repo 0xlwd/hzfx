@@ -1,5 +1,5 @@
-//! Visualiseur plein écran : pochette au centre, spectre circulaire autour, halo
-//! teinté par la pochette qui respire avec les graves, ligne de paroles en cours.
+//! Fullscreen visualizer: cover in the center, circular spectrum around it, a glow
+//! tinted by the cover that breathes with the bass, current line of the lyrics.
 
 use super::*;
 use crate::lyrics::Lyrics;
@@ -11,7 +11,7 @@ impl RadioApp<'_> {
         let p = ui.painter();
         p.rect_filled(full, CornerRadius::ZERO, Color32::from_rgb(0x06, 0x07, 0x08));
 
-        // Clic ou Échap : retour.
+        // Click or Esc: go back.
         let exit = ui.interact(full, Id::NULL.with("visualizer"), Sense::click());
         if exit.double_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.core.visualizer = false;
@@ -21,11 +21,11 @@ impl RadioApp<'_> {
         let base = (full.height().min(full.width()) * 0.2).max(90.0);
         let pulse = self.bass_energy;
 
-        // Halo d'ambiance.
+        // Ambient glow.
         glow(p, center, base * (3.2 + 0.6 * pulse), self.halo, 0.8 + 1.8 * pulse);
         glow(p, center, base * 1.8, accent(), 0.4 + pulse);
 
-        // Spectre circulaire, en miroir gauche / droite.
+        // Circular spectrum, mirrored left / right.
         let n = SPECTRUM_BANDS;
         let inner = base * (1.08 + 0.04 * pulse);
         let max_len = base * 0.9;
@@ -33,7 +33,7 @@ impl RadioApp<'_> {
         for side in [-1.0f32, 1.0] {
             for i in 0..n {
                 let level = self.spectrum[i];
-                // Graves en bas, aigus en haut.
+                // Lows at the bottom, highs at the top.
                 let a = PI - (i as f32 + 0.5) / n as f32 * PI;
                 let angle = a * side;
                 let dir = Vec2::new(angle.sin(), -angle.cos());
@@ -47,12 +47,11 @@ impl RadioApp<'_> {
             }
         }
 
-        // Pochette (ou disque de repli).
-        // Vinyle (la pochette en étiquette) au centre de l'anneau.
+        // Vinyl (with the cover as its label) in the center of the ring.
         let art_rect = Rect::from_center_size(center, Vec2::splat(base * 2.0));
         self.draw_art(ui, art_rect);
 
-        // Titre, artiste, paroles.
+        // Title, artist, lyrics.
         let p = ui.painter();
         let mut y = center.y + base * 1.95 + 10.0;
         let now = self.now_playing();
@@ -77,7 +76,7 @@ impl RadioApp<'_> {
             p.galley(Pos2::new(x, y), galley, mix(TEXT, self.halo, 0.4));
         }
 
-        // Indication de sortie, qui s'efface après quelques secondes.
+        // How to exit; fades out after a few seconds.
         let hint = 1.0 - ((self.time - self.visualizer_since - 3.0) / 1.0).clamp(0.0, 1.0);
         if hint > 0.0 {
             text(

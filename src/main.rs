@@ -1,4 +1,4 @@
-// Pas de console noire derrière la fenêtre en version release.
+// No black console behind the window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apo;
@@ -31,7 +31,7 @@ fn native_options() -> eframe::NativeOptions {
             .with_icon(Arc::new(eframe::egui::IconData { rgba, width: size, height: size }))
             .with_inner_size([720.0, 798.0])
             .with_min_inner_size([720.0, 480.0])
-            // Barre de titre dessinée par l'app ; fond transparent pour les coins arrondis.
+            // Title bar drawn by the app; transparent background for the rounded corners.
             .with_decorations(false)
             .with_transparent(true),
         ..Default::default()
@@ -40,14 +40,14 @@ fn native_options() -> eframe::NativeOptions {
 
 fn main() {
     crashlog::install();
-    // Processus de secours : remet le volume de l'app capturée à son retour (voir direct.rs).
+    // Helper process: restores the captured app's volume when it comes back (see direct.rs).
     #[cfg(windows)]
     if std::env::args().any(|a| a == "--restore-volumes" || a == "--restore-spotify") {
         direct::restorer_main();
         return;
     }
-    // Une seule instance : relancer l'exe ramène simplement la fenêtre existante.
-    // Après une mise à jour, l'ancienne version est en train de quitter : on attend.
+    // Single instance: running the exe again just brings back the existing window.
+    // After an update, the old version is still quitting: wait for it.
     let updated = std::env::args().any(|a| a == "--updated");
     let claimed = if updated {
         (0..50).any(|_| {
@@ -63,7 +63,7 @@ fn main() {
     if !claimed {
         return;
     }
-    // `--tray` : lancé au démarrage de Windows, on reste dans la zone de notification.
+    // `--tray`: launched at Windows startup, stay in the system tray.
     let mut show = !(platform::SUPPORTS_TRAY && std::env::args().any(|a| a == "--tray"));
 
     let platform = match platform::Platform::new(true) {
@@ -94,19 +94,19 @@ fn main() {
                 crashlog::log("quit: window closed");
             }
             core.save_now();
-            // Le visualiseur plein écran ne doit pas revenir à la réouverture.
+            // The fullscreen visualizer must not come back when the window reopens.
             core.visualizer = false;
-            // Sans zone de notification, fermer la fenêtre quitte l'app.
+            // Without a system tray, closing the window quits the app.
             if core.quit || core.platform.is_none() {
                 break;
             }
         }
 
-        // Fenêtre fermée : la fenêtre et son contexte graphique sont libérés,
-        // seul le moteur audio continue de tourner.
+        // Closed window: the window and its graphics context are freed, only the
+        // audio engine keeps running.
         platform::trim_memory();
         let Some(platform) = core.platform.as_ref() else { break };
-        // Réveil au moins toutes les secondes : reconnexion audio, suivi de la sortie.
+        // Wakes up at least every second: audio reconnection, output tracking.
         let event = platform.wait(1_000);
         core.tick();
         core.save_if_due();
@@ -121,8 +121,8 @@ fn main() {
     core.finish_track();
     core.save_now();
     crashlog::log("quit: settings saved");
-    // Arrêter la capture directe remet le volume de Spotify… s'il est lancé.
-    // Sinon, un processus de secours attend son retour.
+    // Stopping the direct capture restores Spotify's volume… if it is running.
+    // Otherwise, a helper process waits for it to come back.
     drop(core);
     crashlog::log("quit: audio stopped");
     #[cfg(windows)]
@@ -130,9 +130,9 @@ fn main() {
         if direct::restore_pending() {
             direct::spawn_restorer();
         }
-        // Tout est sauvé et arrêté. Une sortie normale fait décharger chaque
-        // bibliothèque (affichage, audio…), ce qui prenait plusieurs secondes après
-        // avoir ouvert la fenêtre : on termine le processus directement.
+        // Everything is saved and stopped. A normal exit unloads each library
+        // (display, audio…), which took several seconds after opening the window:
+        // end the process directly.
         crashlog::log("quit: exiting");
         platform::exit_now();
     }

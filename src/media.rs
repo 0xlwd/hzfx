@@ -1,11 +1,10 @@
-//! Morceau en cours (titre, artiste, pochette, position), contrôles de lecture et
-//! paroles.
+//! Current song (title, artist, cover, position), playback controls and lyrics.
 //!
-//! - Windows : API média du système (celle du panneau de volume). Spotify y publie
-//!   lui-même ses infos, pas besoin de l'API Spotify.
-//! - macOS : AppleScript (`osascript`), que Spotify expose sur Mac.
+//! - Windows: the system media API (the one behind the volume panel). Spotify
+//!   publishes its info there itself, so the Spotify API isn't needed.
+//! - macOS: AppleScript (`osascript`), which Spotify supports on Mac.
 //!
-//! Tout se passe dans un thread de fond.
+//! Everything happens in a background thread.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,7 +18,7 @@ pub enum MediaCommand {
     PlayPause,
     Next,
     Previous,
-    /// Aller à cette position (secondes).
+    /// Go to this position (seconds).
     Seek(f32),
 }
 
@@ -27,9 +26,9 @@ pub struct Artwork {
     pub rgba: Vec<u8>,
     pub width: usize,
     pub height: usize,
-    /// Couleur dominante (saturée), utilisée pour teinter le halo.
+    /// Dominant (saturated) color, used to tint the glow.
     pub dominant: [u8; 3],
-    /// Trois couleurs prises dans différentes zones de la pochette (fond animé).
+    /// Three colors taken from different areas of the cover (animated background).
     pub palette: [[u8; 3]; 3],
 }
 
@@ -38,16 +37,16 @@ pub struct NowPlaying {
     pub artist: String,
     pub playing: bool,
     pub art: Option<Arc<Artwork>>,
-    /// Change à chaque nouveau morceau (pour recharger pochette et paroles).
+    /// Changes with every new song (to reload the cover and lyrics).
     pub version: u64,
-    /// Position (s) au moment `position_at`.
+    /// Position (s) at the time of `position_at`.
     pub position_s: f32,
     pub position_at: Instant,
     pub duration_s: Option<f32>,
 }
 
 impl NowPlaying {
-    /// Position estimée maintenant, entre deux relevés.
+    /// Estimated position right now, between two readings.
     pub fn position_now(&self) -> f32 {
         let t = if self.playing {
             self.position_s + self.position_at.elapsed().as_secs_f32()
@@ -60,14 +59,14 @@ impl NowPlaying {
 
 #[derive(Clone)]
 pub enum LyricsState {
-    /// Pas encore demandées : rien n'est envoyé tant que personne ne les affiche.
+    /// Not requested yet: nothing is sent as long as nobody displays them.
     Idle,
     Loading,
     NotFound,
     Found(Arc<Lyrics>),
 }
 
-/// Paroles du morceau `version`.
+/// Lyrics of song `version`.
 type SharedLyrics = Arc<Mutex<(u64, LyricsState)>>;
 
 pub struct Media {
@@ -81,7 +80,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Renvoie les paroles connues, ou lance une seule recherche par morceau.
+/// Returns the known lyrics, or starts a single search per song.
 fn lyrics_or_fetch(
     state: &Mutex<Option<NowPlaying>>,
     lyrics: &SharedLyrics,
@@ -99,7 +98,7 @@ fn lyrics_or_fetch(
     let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
         let found = fetch(&title, &artist, duration);
         let mut guard = lock(&shared);
-        // Le morceau a pu changer pendant la recherche.
+        // The song may have changed during the search.
         if guard.0 == version {
             guard.1 = found.map_or(LyricsState::NotFound, |l| LyricsState::Found(Arc::new(l)));
         }
@@ -122,13 +121,13 @@ impl Media {
         Self { state, lyrics, commands: tx }
     }
 
-    /// Lit l'état courant (sans copier la pochette, partagée par `Arc`).
+    /// Reads the current state (without copying the cover, shared through `Arc`).
     pub fn with<R>(&self, f: impl FnOnce(Option<&NowPlaying>) -> R) -> R {
         f(lock(&self.state).as_ref())
     }
 
-    /// Paroles du morceau `version`. À n'appeler que pour les afficher : la première
-    /// demande envoie le titre et l'artiste à LRCLIB.
+    /// Lyrics of song `version`. Only call it to display them: the first request sends
+    /// the title and artist to LRCLIB.
     pub fn lyrics_for(&self, version: u64) -> LyricsState {
         lyrics_or_fetch(&self.state, &self.lyrics, version, lyrics::fetch)
     }
@@ -138,7 +137,7 @@ impl Media {
     }
 }
 
-/// Couleur dominante : moyenne pondérée par la saturation, puis éclaircie.
+/// Dominant color: average weighted by saturation, then brightened.
 pub fn dominant_color(rgba: &[u8]) -> [u8; 3] {
     let (mut sum, mut weight) = ([0f64; 3], 0f64);
     for px in rgba.chunks_exact(4) {
@@ -154,12 +153,12 @@ pub fn dominant_color(rgba: &[u8]) -> [u8; 3] {
         return [200, 200, 200];
     }
     let avg = sum.map(|c| c / weight);
-    // Ramène le canal le plus fort vers 230 pour un halo lumineux.
+    // Bring the strongest channel to around 230 for a bright glow.
     let max = avg.iter().copied().fold(1.0f64, f64::max);
     avg.map(|c| (c / max * 230.0).clamp(0.0, 255.0) as u8)
 }
 
-/// Couleur dominante d'une zone (fractions de largeur / hauteur) de l'image.
+/// Dominant color of an area (fractions of width / height) of the image.
 pub fn region_color(rgba: &[u8], width: usize, height: usize, x: (f32, f32), y: (f32, f32)) -> [u8; 3] {
     let (x0, x1) = ((x.0 * width as f32) as usize, ((x.1 * width as f32) as usize).max(1));
     let (y0, y1) = ((y.0 * height as f32) as usize, ((y.1 * height as f32) as usize).max(1));
@@ -172,7 +171,7 @@ pub fn region_color(rgba: &[u8], width: usize, height: usize, x: (f32, f32), y: 
     dominant_color(&px)
 }
 
-/// Décode une image (JPEG/PNG) en vignette RGBA.
+/// Decodes an image (JPEG/PNG) into an RGBA thumbnail.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn decode_artwork(bytes: &[u8]) -> Option<Artwork> {
     let img = image::load_from_memory(bytes).ok()?.thumbnail(160, 160).to_rgba8();
@@ -187,7 +186,7 @@ pub fn decode_artwork(bytes: &[u8]) -> Option<Artwork> {
     Some(Artwork { rgba, width, height, dominant, palette })
 }
 
-/// Relevé brut d'un backend.
+/// Raw reading from a backend.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 struct RawTrack {
     title: String,
@@ -197,8 +196,8 @@ struct RawTrack {
     duration_s: Option<f32>,
 }
 
-/// Logique commune : détecte les changements de morceau, garde la pochette,
-/// lance la recherche des paroles.
+/// Shared logic: detects song changes, keeps the cover, starts the lyrics
+/// search.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 struct Tracker {
     state: Arc<Mutex<Option<NowPlaying>>>,
@@ -215,7 +214,7 @@ impl Tracker {
         Self { state, lyrics, last_key: String::new(), version: 0, art: None, art_tries: 0 }
     }
 
-    /// `load_art` n'est appelé que si la pochette manque encore.
+    /// `load_art` is only called if the cover is still missing.
     fn update(&mut self, raw: Option<RawTrack>, load_art: impl FnOnce() -> Option<Artwork>) {
         let next = raw.filter(|r| !r.title.is_empty()).map(|r| {
             let key = format!("{}\u{1}{}", r.title, r.artist);
@@ -226,7 +225,7 @@ impl Tracker {
                 self.art_tries = 0;
                 *lock(&self.lyrics) = (self.version, LyricsState::Idle);
             }
-            // La pochette arrive parfois un peu après le titre : quelques essais.
+            // The cover sometimes arrives a bit after the title: try a few times.
             if self.art.is_none() && self.art_tries < 6 {
                 self.art_tries += 1;
                 self.art = load_art().map(Arc::new);
@@ -249,15 +248,15 @@ impl Tracker {
     }
 }
 
-/// Morceau d'identifiant du lecteur à préférer (l'app capturée par Radio FX).
+/// Part of the id of the preferred player (the app captured by HzFX).
 static PREFERRED_APP: Mutex<String> = Mutex::new(String::new());
-/// Capture directe : n'afficher que l'app capturée, rien d'autre.
+/// Direct capture: only show the captured app, nothing else.
 static ONLY_PREFERRED: AtomicBool = AtomicBool::new(false);
-/// Dernier moment (ms depuis 1970) où l'app capturée a fait du son.
+/// Last time (ms since 1970) the captured app made a sound.
 static APP_SOUND_MS: AtomicU64 = AtomicU64::new(0);
 
-/// Suit le lecteur dont l'identifiant contient `key` (ex. « spotify »).
-/// Avec `only`, les autres lecteurs (navigateur, vidéos…) sont ignorés.
+/// Follows the player whose id contains `key` (e.g. "spotify").
+/// With `only`, other players (browser, videos…) are ignored.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_followed_app(key: &str, only: bool) {
     if let Ok(mut k) = PREFERRED_APP.lock() {
@@ -266,7 +265,7 @@ pub fn set_followed_app(key: &str, only: bool) {
     ONLY_PREFERRED.store(only, Ordering::Relaxed);
 }
 
-/// Appelé par la capture directe quand l'app capturée joue du son.
+/// Called by the direct capture when the captured app plays sound.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn note_app_sound() {
     APP_SOUND_MS.store(now_ms(), Ordering::Relaxed);
@@ -281,22 +280,22 @@ fn preferred_app() -> String {
     PREFERRED_APP.lock().map(|k| if k.is_empty() { "spotify".to_string() } else { k.clone() }).unwrap_or_default()
 }
 
-/// L'app capturée a fait du son il y a moins d'une seconde.
+/// The captured app made a sound less than a second ago.
 #[cfg(windows)]
 fn app_audible() -> bool {
     now_ms().saturating_sub(APP_SOUND_MS.load(Ordering::Relaxed)) < 1000
 }
 
-/// Choix du lecteur en capture directe. Windows ne dit pas quel processus est
-/// derrière un lecteur, et certains identifiants sont illisibles (Spotify :
-/// « Chromium.X6IA… »). On reconnaît donc l'app :
-/// - à son nom dans l'identifiant ;
-/// - sinon, à un identifiant appris : quand l'app capturée fait du son et qu'un
-///   seul lecteur joue (ou qu'un lecteur démarre en même temps que le son),
-///   c'est le sien.
+/// Picks the player in direct capture. Windows doesn't say which process is behind a
+/// player, and some ids are unreadable (Spotify: "Chromium.X6IA…"). So the app is
+/// recognized:
+/// - by its name in the id;
+/// - otherwise, by a learned id: when the captured app makes sound and only one
+///   player is playing (or a player starts at the same time as the sound), that
+///   one is the app's.
 ///
-/// Sans correspondance : rien (« Nothing playing »), plutôt qu'une vidéo du
-/// navigateur.
+/// Without a match: nothing ("Nothing playing"), rather than a video from the
+/// browser.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 struct Pick {
@@ -379,11 +378,11 @@ mod backend {
     use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
-    /// Écart entre l'époque Windows (1601) et l'époque Unix (1970), en ticks de 100 ns.
+    /// Gap between the Windows epoch (1601) and the Unix epoch (1970), in 100 ns ticks.
     const EPOCH_DIFF_TICKS: i64 = 116_444_736_000_000_000;
 
-    /// Attend la fin d'une opération WinRT, au plus `secs` secondes. Sans limite,
-    /// une réponse qui ne vient jamais figeait tout le suivi (affichage et boutons).
+    /// Waits for a WinRT operation to finish, `secs` seconds at most. Without a limit, an
+    /// answer that never comes froze all the tracking (display and buttons).
     fn finished<I: Interface>(op: &I, secs: f32, what: &str) -> bool {
         let Ok(info) = op.cast::<IAsyncInfo>() else { return true };
         let deadline = Instant::now() + Duration::from_secs_f32(secs);
@@ -400,27 +399,27 @@ mod backend {
         }
     }
 
-    /// Le lecteur à suivre, dans l'ordre :
-    /// 1. l'app capturée (Spotify par défaut), si elle se nomme ainsi (l'app de
-    ///    bureau Spotify n'a pas toujours un identifiant lisible) ;
-    /// 2. un lecteur qui vient de se lancer (on lance Spotify pendant qu'une
-    ///    vidéo joue : c'est Spotify qu'on veut voir) ;
-    /// 3. celui qu'on suivait, s'il joue encore ;
-    /// 4. un autre qui joue ;
-    /// 5. celui qu'on suivait (en pause), même d'un lancement à l'autre ;
-    /// 6. au tout premier lancement, celui que Windows désigne comme actuel.
+    /// The player to follow, in this order:
+    /// 1. the captured app (Spotify by default), if its id says so (the Spotify
+    ///    desktop app doesn't always have a readable id);
+    /// 2. a player that has just started (launching Spotify while a video plays:
+    ///    Spotify is the one we want to see);
+    /// 3. the one we were following, if it is still playing;
+    /// 4. another one that is playing;
+    /// 5. the one we were following (paused), even from one launch to the next;
+    /// 6. on the very first launch, the one Windows reports as current.
     ///
-    /// En capture directe, seule l'app capturée compte : voir `pick_only_app`.
+    /// In direct capture, only the captured app counts: see `pick_only_app`.
     ///
-    /// Ce que le choix du lecteur retient d'un tour à l'autre.
+    /// What the player choice remembers from one round to the next.
     #[derive(Default)]
     struct Follow {
         was_playing: HashMap<String, bool>,
-        /// Identifiants appris par app (« clé identifiant » par ligne).
+        /// Ids learned per app ("key id" on each line).
         learned: Vec<(String, String)>,
         audible: bool,
         sound_started: Option<Instant>,
-        /// Lecteur appris qui « joue » alors que l'app reste muette : depuis quand.
+        /// Learned player that "plays" while the app stays silent: since when.
         silent_since: Option<Instant>,
     }
 
@@ -459,8 +458,8 @@ mod backend {
             s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == Status::Playing)
         };
         let states: Vec<(String, bool)> = sessions.iter().map(|s| (id(s), playing(s))).collect();
-        // Lecteur qui joue et ne jouait pas au tour d'avant (ou qui vient
-        // d'apparaître). Pas au premier tour : on ne sait pas encore qui jouait.
+        // Player that is playing and wasn't in the previous round (or has just
+        // appeared). Not in the first round: we don't know yet who was playing.
         let was_playing = &mut follow.was_playing;
         let first_poll = was_playing.is_empty();
         let just_started = if first_poll {
@@ -486,8 +485,8 @@ mod backend {
                 follow.learned.push((key.clone(), new_id));
                 follow.save();
             }
-            // Un identifiant appris par erreur (il « joue » mais l'app reste muette
-            // longtemps) est oublié. Sauf si c'est l'utilisateur qui a coupé le son.
+            // An id learned by mistake (it "plays" but the app stays silent for a long
+            // time) is forgotten. Unless the user muted the sound.
             let muted = crate::params::app_volume() < 0.001;
             let wrong = pick.index.filter(|&i| states[i].1 && !audible && !muted && learned.contains(&states[i].0));
             match wrong {
@@ -523,17 +522,17 @@ mod backend {
         if last_id.is_empty() {
             return manager.GetCurrentSession().ok();
         }
-        // Le dernier lecteur suivi (en pause), sinon rien : pas une vidéo en pause
-        // dans le navigateur quand on ferme Spotify.
+        // The last player followed (paused), else nothing: not a paused video in the
+        // browser when Spotify closes.
         states.iter().position(|(i, _)| i == last_id).map(|i| sessions[i].clone())
     }
 
-    /// Dernier lecteur suivi, gardé d'un lancement à l'autre.
+    /// Last player followed, kept from one launch to the next.
     fn remembered_path() -> Option<std::path::PathBuf> {
         crate::config::dir().map(|d| d.join("media_player.txt"))
     }
 
-    /// Liste des lecteurs connus de Windows (pour le journal).
+    /// List of the players known to Windows (for the log).
     fn describe_sessions(manager: &Manager) -> String {
         let Ok(sessions) = manager.GetSessions() else { return "?".into() };
         sessions
@@ -586,7 +585,7 @@ mod backend {
             let secs = |ticks: i64| ticks as f32 / 1e7;
             position_s = tl.Position().map(|p| secs(p.Duration)).unwrap_or(0.0);
             duration_s = tl.EndTime().ok().map(|e| secs(e.Duration)).filter(|d| *d > 0.0);
-            // Windows donne la position au moment de la dernière mise à jour : on avance.
+            // Windows gives the position at the time of the last update: move it forward.
             if playing {
                 if let (Ok(updated), Ok(now)) = (tl.LastUpdatedTime(), SystemTime::now().duration_since(UNIX_EPOCH)) {
                     let now_ticks = (now.as_nanos() / 100) as i64 + EPOCH_DIFF_TICKS;
@@ -602,7 +601,7 @@ mod backend {
     }
 
     pub fn run(mut tracker: Tracker, commands: Receiver<MediaCommand>) {
-        // SAFETY : initialise WinRT pour ce thread (appartement multithread).
+        // SAFETY: initializes WinRT for this thread (multithreaded apartment).
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         let manager = loop {
             let op = Manager::RequestAsync();
@@ -639,8 +638,8 @@ mod backend {
                 Some((r, t)) => (Some(r), t),
                 None => (None, None),
             };
-            // Diagnostic : ce que Windows renvoie, à chaque changement. Jamais le titre :
-            // le journal peut être joint à un signalement public.
+            // Diagnostics: what Windows returns, on every change. Never the title:
+            // the log can be attached to a public report.
             let seen = raw.as_ref().map(|r| (crate::tracks::track_key(&r.title, &r.artist), r.playing));
             if seen != last_seen {
                 let what = match (seen, last_seen) {
@@ -660,7 +659,7 @@ mod backend {
                             MediaCommand::PlayPause => s.TryTogglePlayPauseAsync(),
                             MediaCommand::Next => s.TrySkipNextAsync(),
                             MediaCommand::Previous => s.TrySkipPreviousAsync(),
-                            // Position en ticks de 100 ns.
+                            // Position in 100 ns ticks.
                             MediaCommand::Seek(t) => s.TryChangePlaybackPositionAsync((t.max(0.0) as f64 * 1e7) as i64),
                         };
                         let done = op.and_then(|o| if finished(&o, 3.0, "command") { o.join() } else { Ok(false) });
@@ -681,7 +680,7 @@ mod backend {
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Duration;
 
-    // « if application … is running » évite de lancer Spotify s'il est fermé.
+    // "if application … is running" avoids launching Spotify if it is closed.
     const QUERY: &str = r#"
 if application "Spotify" is running then
     tell application "Spotify"
@@ -697,7 +696,7 @@ return ""
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// Les nombres AppleScript suivent la langue du système (« 12,5 » en français).
+    /// AppleScript numbers follow the system language ("12,5" in French).
     fn number(s: &str) -> Option<f32> {
         s.trim().replace(',', ".").parse().ok()
     }
@@ -711,7 +710,7 @@ return ""
             artist: artist.to_string(),
             playing: state == "playing",
             position_s: number(position).unwrap_or(0.0),
-            // Spotify donne la durée en millisecondes.
+            // Spotify gives the duration in milliseconds.
             duration_s: number(duration).map(|ms| ms / 1000.0).filter(|d| *d > 0.0),
         };
         Some((track, art_url.to_string()))
@@ -758,7 +757,7 @@ mod tests {
 
     #[test]
     fn dominant_color_prefers_saturated_pixels() {
-        // Beaucoup de gris, un peu de rouge vif : le rouge doit l'emporter.
+        // Lots of gray, a bit of bright red: the red must win.
         let mut px = Vec::new();
         for _ in 0..90 {
             px.extend_from_slice(&[128, 128, 128, 255]);
@@ -772,7 +771,7 @@ mod tests {
 
     #[test]
     fn region_color_reads_the_right_quarter() {
-        // Image 2×2 : rouge en haut à gauche, bleu en bas à droite.
+        // 2×2 image: red at the top left, blue at the bottom right.
         let px = [255, 0, 0, 255, 128, 128, 128, 255, 128, 128, 128, 255, 0, 0, 255, 255];
         let tl = region_color(&px, 2, 2, (0.0, 0.5), (0.0, 0.5));
         let br = region_color(&px, 2, 2, (0.5, 1.0), (0.5, 1.0));
@@ -804,11 +803,11 @@ mod tests {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Some(Lyrics::Plain(vec![title.into()]))
         };
-        // Personne n'affiche les paroles : rien ne part.
+        // Nobody displays the lyrics: nothing is sent.
         t.update(Some(raw("Un")), || None);
         t.update(Some(raw("Deux")), || None);
         assert_eq!(CALLS.load(Ordering::SeqCst), 0);
-        // Affichées : une seule recherche, même demandée à chaque image.
+        // Displayed: a single search, even when requested on every frame.
         for _ in 0..200 {
             if let LyricsState::Found(l) = lyrics_or_fetch(&state, &lyrics, 2, fetch) {
                 assert!(matches!(&*l, Lyrics::Plain(s) if s[0] == "Deux"));
@@ -817,6 +816,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        panic!("paroles jamais arrivées");
+        panic!("the lyrics never arrived");
     }
 }

@@ -1,24 +1,23 @@
-//! Textures du vinyle, calculées une seule fois au démarrage.
+//! Vinyl textures, computed once at startup.
 //!
-//! Les sillons sont des cercles : le disque peut rester une image fixe, et seule
-//! l'étiquette tourne. Les reflets restent donc à la même place, comme sous une
-//! vraie lampe.
+//! The grooves are circles: the record can stay a still image, and only the label
+//! spins. So the reflections stay in the same place, as under a real lamp.
 //!
-//! Deux couches sans couleur, teintées à l'affichage :
-//! - `body` : la matière (sillons, plages entre les morceaux), en niveaux de gris ;
-//! - `shine` : les reflets, à ajouter par-dessus.
+//! Two colorless layers, tinted when displayed:
+//! - `body`: the material (grooves, gaps between songs), in shades of gray;
+//! - `shine`: the reflections, to add on top.
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 
-/// Rayon de l'étiquette, en fraction du rayon du disque.
+/// Radius of the label, as a fraction of the record's radius.
 pub const LABEL: f32 = 0.5;
-/// Début de la zone gravée (avant : la cire lisse autour de l'étiquette).
+/// Start of the grooves (before: the smooth wax around the label).
 const WAX: f32 = 0.57;
-/// Fin de la zone gravée (après : le bord lisse du disque).
+/// End of the grooves (after: the smooth edge of the record).
 const RIM: f32 = 0.965;
-/// Direction de la lampe (radians, y vers le bas) : en haut à gauche.
+/// Direction of the lamp (radians, y pointing down): top left.
 pub const LIGHT: f32 = -2.35;
-/// Côté des textures, en pixels. Les mipmaps s'occupent des petites tailles.
+/// Side of the textures, in pixels. The mipmaps take care of small sizes.
 const SIZE: usize = 768;
 
 pub struct VinylTextures {
@@ -34,18 +33,18 @@ impl VinylTextures {
     }
 }
 
-/// Couleur de la matière : un noir à peine bleuté.
+/// Color of the material: a black with a hint of blue.
 pub fn body_tint(_accent: Color32) -> Color32 {
     Color32::from_rgb(0x25, 0x27, 0x2b)
 }
 
-/// Couleur des reflets : un blanc argenté, avec une pointe d'accent.
+/// Color of the reflections: a silvery white, with a touch of accent.
 pub fn shine_tint(accent: Color32) -> Color32 {
     let f = |v: u8| ((0.62 + 0.08 * v as f32 / 255.0) * 255.0) as u8;
     Color32::from_rgb(f(accent.r()), f(accent.g()), f(accent.b()))
 }
 
-/// Petit bruit déterministe pour varier la brillance d'un sillon à l'autre.
+/// Small deterministic noise, to vary the shine from one groove to the next.
 fn hash(n: f32) -> f32 {
     let h = (n * 12.9898).sin() * 43758.547;
     h - h.floor()
@@ -61,7 +60,7 @@ fn images(size: usize) -> (ColorImage, ColorImage) {
             let dx = (x as f32 + 0.5 - half) / half;
             let dy = (y as f32 + 0.5 - half) / half;
             let rho = (dx * dx + dy * dy).sqrt();
-            // Bord anti-crénelé.
+            // Antialiased edge.
             let cover = ((1.0 - rho) * half + 0.5).clamp(0.0, 1.0);
             if cover <= 0.0 {
                 body.extend_from_slice(&[0; 4]);
@@ -71,8 +70,8 @@ fn images(size: usize) -> (ColorImage, ColorImage) {
             let a = dy.atan2(dx);
             let grooved = rho > WAX && rho < RIM;
 
-            // Matière : chaque sillon a sa brillance, et quatre plages plus
-            // sombres marquent les pauses entre les morceaux.
+            // Material: each groove has its own shine, and four darker bands mark
+            // the gaps between songs.
             let px = rho * half;
             let h = hash((px * 0.9).floor());
             let wave = 0.5 + 0.5 * (px * 2.3).sin();
@@ -83,14 +82,14 @@ fn images(size: usize) -> (ColorImage, ColorImage) {
             let l = shade * detail * cover;
             body.extend_from_slice(&[byte(l), byte(l), byte(l), byte(cover)]);
 
-            // Reflets : deux traînées opposées face à la lampe, et deux plus
-            // faibles en travers. Les sillons les font scintiller.
+            // Reflections: two opposite streaks facing the lamp, and two weaker ones
+            // across. The grooves make them shimmer.
             let across = (a - LIGHT - std::f32::consts::FRAC_PI_2).cos().abs();
             let mut spec = 0.95 * facing.powi(28) + 0.22 * facing.powi(5) + 0.12 * across.powi(10);
             spec *= (0.45 + if grooved { 0.55 * (0.35 + 0.65 * h) * (1.0 - 0.6 * gaps.min(1.0)) } else { 0.0 }) * ((rho - LABEL) / 0.15).clamp(0.0, 1.0);
-            // Arête du bord, éclairée du côté de la lampe.
+            // Edge of the rim, lit on the lamp's side.
             let rim = (-((rho - 0.985) * half / 3.0).powi(2)).exp() * 0.35 * (0.5 + 0.5 * (a - LIGHT).cos());
-            // Prémultiplié : l'alpha recouvre la matière, le reste s'ajoute.
+            // Premultiplied: the alpha covers the material, the rest is added.
             let add = (spec * 0.95 + rim) * cover;
             shine.extend_from_slice(&[byte(add), byte(add), byte(add), byte(spec * 0.8 * cover)]);
         }

@@ -1,8 +1,8 @@
-//! Interface : thème sombre, cartes arrondies, potards en anneau, couleur d'accent au choix.
+//! Interface: dark theme, rounded cards, ring knobs, choice of accent color.
 //!
-//! Animations : apparition en cascade des cartes, sélecteurs à curseur glissant,
-//! potards qui glissent vers un preset, halo qui pulse au rythme de la musique et
-//! prend la couleur de la pochette, logo et spectre réactifs, transitions au survol.
+//! Animations: cards appearing one after another, selectors with a sliding thumb,
+//! knobs that glide to a preset, a glow that pulses with the music and takes the
+//! color of the cover, reactive logo and spectrum, hover transitions.
 
 mod eq_graph;
 mod panel;
@@ -36,13 +36,13 @@ const SURFACE: Color32 = Color32::from_rgb(0x1f, 0x22, 0x26);
 const TRACK: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
 const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
 const MUTED: Color32 = Color32::from_rgb(0x84, 0x8b, 0x95);
-/// Chiffres : plus clairs que les libellés, ce sont eux qu'on lit.
+/// Digits: lighter than the labels, since they are what people read.
 const VALUE: Color32 = Color32::from_rgb(0xc2, 0xc8, 0xd0);
 const ON_ACCENT: Color32 = Color32::from_rgb(0x12, 0x14, 0x10);
 const WARM: Color32 = Color32::from_rgb(0xff, 0xa9, 0x3d);
 const HOT: Color32 = Color32::from_rgb(0xff, 0x55, 0x4a);
 
-/// Couleurs d'accent proposées dans les réglages.
+/// Accent colors offered in the settings.
 pub const ACCENTS: [(&str, Color32); 6] = [
     ("Lime", Color32::from_rgb(0xbf, 0xf2, 0x3a)),
     ("Mint", Color32::from_rgb(0x3d, 0xf0, 0xb0)),
@@ -52,7 +52,7 @@ pub const ACCENTS: [(&str, Color32); 6] = [
     ("Pink", Color32::from_rgb(0xff, 0x6b, 0xb0)),
 ];
 
-/// Accent affiché, animé vers l'accent choisi (stocké en RGBA empaqueté).
+/// Displayed accent, animated toward the chosen one (stored as packed RGBA).
 static ACCENT_NOW: AtomicU32 = AtomicU32::new(0xbff23aff);
 
 fn accent() -> Color32 {
@@ -65,14 +65,14 @@ fn set_accent_now(c: Color32) {
     ACCENT_NOW.store(v, Ordering::Relaxed);
 }
 
-/// Version sombre de l'accent (bas des dégradés).
+/// Dark version of the accent (bottom of the gradients).
 fn accent_deep() -> Color32 {
     let c = accent();
     let d = |v: u8| (v as f32 * 0.34) as u8;
     Color32::from_rgb(d(c.r()), d(c.g()), d(c.b()))
 }
 
-/// Fond flou de Windows actif : les grands aplats deviennent translucides.
+/// Windows background blur active: large flat areas become translucent.
 static TRANSLUCENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn translucent(c: Color32, alpha: f32) -> Color32 {
@@ -83,33 +83,33 @@ fn translucent(c: Color32, alpha: f32) -> Color32 {
     }
 }
 
-/// Fond de la fenêtre.
+/// Window background.
 fn window_fill() -> Color32 {
     translucent(BG, 0.55)
 }
 
-/// Fond des cartes.
+/// Card background.
 fn card_fill() -> Color32 {
     translucent(CARD, 0.72)
 }
 
-/// Fond des zones creusées (spectre, graphes).
+/// Background of sunken areas (spectrum, graphs).
 fn inset_fill() -> Color32 {
     translucent(BG, 0.7)
 }
 
 const RADIUS: u8 = 14;
 const PAD: f32 = 16.0;
-/// Taille des chiffres par rapport à la taille demandée (celle de l'unité).
+/// Size of the digits relative to the requested size (the unit's).
 const NUMBER_SCALE: f32 = 1.4;
 const MAIN_W: f32 = 720.0;
 const PANEL_W: f32 = 460.0;
-/// Hauteur ajustée pour que la dernière carte finisse à 20 px du bas.
+/// Height adjusted so the last card ends 20 px from the bottom.
 const FULL_SIZE: Vec2 = Vec2::new(MAIN_W, 798.0);
 const MIN_H: f32 = 480.0;
 const MINI_SIZE: Vec2 = Vec2::new(680.0, 76.0);
 
-/// Disposition de la fenêtre.
+/// Window layout.
 #[derive(Clone, Copy, PartialEq)]
 enum WindowMode {
     Full,
@@ -118,7 +118,7 @@ enum WindowMode {
     Visualizer,
 }
 
-// --- Petits outils ----------------------------------------------------------------
+// --- Small helpers -------------------------------------------------------------------
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -132,12 +132,12 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Comme `animate_value_with_time`, mais avec un départ franc et une arrivée en
-/// douceur (ease-out) au lieu d'un mouvement à vitesse constante. Un nouveau
-/// changement en cours de route repart de la position affichée, sans saut.
+/// Like `animate_value_with_time`, but with a brisk start and a gentle landing
+/// (ease-out) instead of a constant speed. A new change along the way starts again
+/// from the displayed position, without a jump.
 fn animate_eased(ctx: &egui::Context, id: Id, target: f32, duration: f32) -> f32 {
     let now = ctx.input(|i| i.time);
-    // (départ, arrivée, instant du départ, dernière valeur affichée)
+    // (start, end, start time, last displayed value)
     let state: Option<(f32, f32, f64, f32)> = ctx.data(|d| d.get_temp(id));
     let (from, to, start) = match state {
         None => (target, target, now),
@@ -153,7 +153,7 @@ fn animate_eased(ctx: &egui::Context, id: Id, target: f32, duration: f32) -> f32
     value
 }
 
-/// Rapproche `current` de `target` de façon fluide, indépendamment du framerate.
+/// Moves `current` smoothly toward `target`, independently of the frame rate.
 fn approach(current: f32, target: f32, speed: f32, dt: f32) -> f32 {
     target + (current - target) * (-speed * dt).exp()
 }
@@ -170,10 +170,10 @@ fn mono(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: 
     p.text(pos, align, s, FontId::monospace(size), color);
 }
 
-/// Valeur : de gros chiffres et une petite unité. Tous les chiffres ont la même
-/// largeur, pour que la valeur ne tremble pas quand elle change.
+/// Value: large digits and a small unit. All digits have the same width, so the
+/// value doesn't shake when it changes.
 fn number(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
-    // Le vrai signe moins : aussi large que le « + ».
+    // The real minus sign: as wide as the "+".
     let s = s.replace('-', "\u{2212}");
     let digits = FontId::new(size * NUMBER_SCALE, egui::FontFamily::Name("number".into()));
     let unit = FontId::proportional(size * 0.95);
@@ -185,7 +185,7 @@ fn number(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color
     let suffix = (!suffix.is_empty()).then(|| p.layout_no_wrap(suffix.to_owned(), unit, color.gamma_multiply(0.7)));
     let gap = size * 0.25;
     let width = parts.iter().map(|(w, _)| w).sum::<f32>() + suffix.as_ref().map_or(0.0, |g| g.size().x + gap);
-    // Centré sur la hauteur des chiffres, tout posé sur la même ligne de base.
+    // Centered on the height of the digits, all on the same baseline.
     let cap = 0.7 * size * NUMBER_SCALE;
     let rect = align.anchor_size(pos, Vec2::new(width, cap + if align.y() == egui::Align::Min { 6.0 } else { 0.0 }));
     let baseline = rect.center().y + cap / 2.0;
@@ -200,7 +200,7 @@ fn number(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color
     }
 }
 
-/// Texte sur une seule ligne, coupé avec « … » s'il dépasse `max_width`.
+/// Text on a single line, cut with "…" if it exceeds `max_width`.
 fn text_ellipsis(p: &egui::Painter, pos: Pos2, s: &str, size: f32, color: Color32, max_width: f32) {
     let mut job = egui::text::LayoutJob::simple_singleline(s.to_owned(), FontId::proportional(size), color);
     job.wrap = egui::text::TextWrapping {
@@ -213,7 +213,7 @@ fn text_ellipsis(p: &egui::Painter, pos: Pos2, s: &str, size: f32, color: Color3
     p.galley(pos, galley, color);
 }
 
-/// Dégradé vertical dans un rectangle (sans arrondi).
+/// Vertical gradient in a rectangle (no rounding).
 fn vgradient(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
@@ -225,7 +225,7 @@ fn vgradient(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     p.add(Shape::mesh(mesh));
 }
 
-/// Halo doux : dégradé radial (maillage en éventail, couleur qui s'efface vers le bord).
+/// Soft glow: radial gradient (fan mesh, color fading toward the edge).
 fn glow(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, strength: f32) {
     let alpha = (strength * 0.35).clamp(0.0, 1.0);
     if alpha <= 0.002 {
@@ -253,7 +253,7 @@ fn glow(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, strength: 
     p.add(Shape::mesh(mesh));
 }
 
-/// Réserve une carte et dessine son fond. La bordure s'éclaircit au survol.
+/// Reserves a card and draws its background. The border gets lighter on hover.
 fn card(ui: &mut egui::Ui, height: f32, title: Option<&str>) -> Rect {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let hover = ui.ctx().animate_bool_with_time(response.id.with("hover"), response.contains_pointer(), 0.2);
@@ -271,8 +271,8 @@ fn card(ui: &mut egui::Ui, height: f32, title: Option<&str>) -> Rect {
     rect
 }
 
-/// Arc de cercle (angles en radians, 0 = midi, sens horaire) avec bouts arrondis.
-/// La couleur passe de `from_color` à `to_color` le long de l'arc.
+/// Arc (angles in radians, 0 = 12 o'clock, clockwise) with rounded ends.
+/// The color goes from `from_color` to `to_color` along the arc.
 #[allow(clippy::too_many_arguments)]
 fn arc(p: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, width: f32, from_color: Color32, to_color: Color32) {
     let steps = ((((to - from).abs()) / (PI / 40.0)).ceil() as usize).max(2);
@@ -286,7 +286,7 @@ fn arc(p: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, width: 
     p.circle_filled(point(to), width / 2.0, to_color);
 }
 
-/// Barre horizontale arrondie remplie à `frac`.
+/// Rounded horizontal bar filled up to `frac`.
 fn hbar(p: &egui::Painter, rect: Rect, frac: f32, color: Color32) {
     let r = CornerRadius::same((rect.height() / 2.0) as u8);
     p.rect_filled(rect, r, TRACK);
@@ -301,11 +301,11 @@ fn db_frac(db: f32, range_db: f32) -> f32 {
     ((db + range_db) / range_db).clamp(0.0, 1.0)
 }
 
-/// Vumètre de sortie : accent jusqu'à −6 dBFS, orange jusqu'à −1, rouge au-delà.
+/// Output meter: accent up to −6 dBFS, orange up to −1, red above.
 fn level_meter(p: &egui::Painter, rect: Rect, db: f32, range_db: f32) {
     hbar(p, rect, 0.0, TRACK);
     let zones = [(-range_db, -6.0, accent()), (-6.0, -1.0, WARM), (-1.0, 0.0, HOT)];
-    // Du plus chaud au plus froid : chaque zone recouvre le début de la suivante.
+    // From the hottest to the coolest: each zone covers the start of the next one.
     for (from, to, color) in zones.iter().rev() {
         if db > *from {
             let end = db_frac(db.min(*to), range_db);
@@ -314,7 +314,7 @@ fn level_meter(p: &egui::Painter, rect: Rect, db: f32, range_db: f32) {
     }
 }
 
-/// Barres de spectre (avec reflet et crêtes maintenues) dans `area`.
+/// Spectrum bars (with reflection and held peaks) in `area`.
 fn spectrum_bars(p: &egui::Painter, area: Rect, levels: &[f32], holds: &[f32], color_t: f32, reflection: bool) {
     let n = levels.len();
     let gap = (area.width() / n as f32 * 0.22).clamp(1.5, 4.0);
@@ -338,20 +338,19 @@ fn spectrum_bars(p: &egui::Painter, area: Rect, levels: &[f32], holds: &[f32], c
 
 // --- Widgets ------------------------------------------------------------------------
 
-/// Réserve la place d'un contrôle et lui donne un identifiant **fixe**.
+/// Reserves the space of a control and gives it a **fixed** id.
 ///
-/// egui numérote sinon les contrôles dans l'ordre où ils sont dessinés. Si un
-/// élément au-dessus apparaît ou disparaît entre l'appui et le relâchement du
-/// bouton (morceau en cours, bouton de mise à jour…), le numéro change et le clic
-/// est perdu. Avec un identifiant fixe, ça n'arrive plus.
+/// Otherwise, egui numbers controls in the order they are drawn. If something above
+/// appears or disappears between press and release (current song, update button…),
+/// the number changes and the click is lost. With a fixed id, that can't happen.
 fn alloc(ui: &mut egui::Ui, size: Vec2, id: Id, sense: Sense) -> (Rect, egui::Response) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let response = ui.interact(rect, id, sense);
     (rect, response)
 }
 
-/// Retour visuel d'appui. Renvoie l'enfoncement (0 à 1, animé) et dessine une
-/// onde qui part du point de clic et s'efface.
+/// Visual press feedback. Returns how far it is pressed (0 to 1, animated) and draws
+/// a ripple that starts from the click and fades out.
 fn press_feedback(ui: &egui::Ui, response: &egui::Response, color: Color32) -> f32 {
     let ctx = ui.ctx();
     let ripple_id = response.id.with("ripple");
@@ -367,7 +366,7 @@ fn press_feedback(ui: &egui::Ui, response: &egui::Response, color: Color32) -> f
             let lin = age / LIFE;
             let k = ease_out_cubic(lin);
             let fade = (1.0 - lin).powi(2);
-            // Taille de l'onde selon la hauteur du bouton, bornée pour rester discrète.
+            // Ripple size based on the button's height, bounded to stay subtle.
             let reach = (response.rect.height() * 1.4).clamp(24.0, 56.0);
             let p = ui.painter();
             p.circle_filled(pos, 3.0 + reach * k * 0.8, color.gamma_multiply(0.22 * fade));
@@ -378,18 +377,18 @@ fn press_feedback(ui: &egui::Ui, response: &egui::Response, color: Color32) -> f
     ctx.animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.07)
 }
 
-/// Rétrécit un rectangle autour de son centre (effet « bouton enfoncé »).
+/// Shrinks a rectangle around its center ("pressed button" effect).
 fn pressed_rect(rect: Rect, press: f32, amount: f32) -> Rect {
     Rect::from_center_size(rect.center(), rect.size() * (1.0 - amount * press))
 }
 
-/// Un clic, même si la souris a un peu bougé ou si le bouton a été tenu longtemps.
+/// A click, even if the mouse moved a little or the button was held for a while.
 fn activated(r: &egui::Response) -> bool {
     r.clicked() || (r.drag_stopped() && r.contains_pointer())
 }
 
-/// Sélecteur à plusieurs positions avec curseur glissant.
-/// `selected` = None : aucun choix actif (le curseur s'efface).
+/// Multi-position selector with a sliding thumb.
+/// `selected` = None: no active choice (the thumb fades out).
 fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
@@ -415,7 +414,7 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
     }
     let font_size = (size.y * 0.38).clamp(11.0, 13.5);
     for (i, label) in labels.iter().enumerate() {
-        // Le texte passe en sombre quand le curseur est dessous.
+        // The text turns dark when the thumb is under it.
         let under = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * visible;
         let base = if hovered == Some(i) { TEXT } else { MUTED };
         let c = Pos2::new(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
@@ -431,8 +430,8 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
     None
 }
 
-/// Bouton en forme de pilule, avec transition de couleur au survol.
-/// Son identifiant vient du libellé (utiliser `pill_button_id` s'il se répète).
+/// Pill-shaped button, with a color transition on hover.
+/// Its id comes from the label (use `pill_button_id` if it is repeated).
 fn pill_button(ui: &mut egui::Ui, label: &str, width: f32, highlight: bool) -> egui::Response {
     pill_button_id(ui, Id::NULL.with(("pill", label)), label, width, highlight)
 }
@@ -460,7 +459,7 @@ fn pill_button_id(ui: &mut egui::Ui, id: Id, label: &str, width: f32, highlight:
     response
 }
 
-/// Interrupteur animé, d'identifiant `key`. Renvoie true s'il a été basculé.
+/// Animated switch with id `key`. Returns true if it was toggled.
 fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
     let size = Vec2::new(40.0, 22.0);
     let (rect, response) = alloc(ui, size, Id::NULL.with(("toggle", key)), Sense::click_and_drag());
@@ -472,7 +471,7 @@ fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
     let press = press_feedback(ui, &response, accent());
     let p = ui.painter_at(rect.expand(2.0));
     p.rect_filled(rect, CornerRadius::same(11), mix(mix(TRACK, accent(), t), TEXT, 0.12 * press));
-    // Pastille : elle s'allonge pendant l'appui, comme sous le doigt.
+    // Thumb: it stretches while pressed, as if under a finger.
     let x = lerp(rect.left() + 11.0, rect.right() - 11.0, t);
     let stretch = 5.0 * press;
     let knob = Rect::from_center_size(Pos2::new(x + stretch * (0.5 - t), rect.center().y), Vec2::new(16.0 + stretch, 16.0));
@@ -483,7 +482,7 @@ fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
     clicked
 }
 
-/// Bouton marche / arrêt rond, avec un halo qui pulse au niveau de sortie.
+/// Round power button, with a glow that pulses with the output level.
 fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     let (rect, mut response) = alloc(ui, Vec2::splat(40.0), Id::NULL.with("power"), Sense::click_and_drag());
     if activated(&response) && !response.clicked() {
@@ -500,7 +499,7 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     }
     p.circle_filled(c, (19.0 + hover) * (1.0 - 0.1 * press), mix(SURFACE, accent(), t));
     let ink = mix(MUTED, ON_ACCENT, t);
-    // Pictogramme « power » : arc ouvert en haut + trait vertical.
+    // "Power" glyph: arc open at the top + vertical line.
     arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, ink, ink);
     p.line_segment([c - Vec2::new(0.0, 10.0), c - Vec2::new(0.0, 2.0)], Stroke::new(2.2, ink));
     if response.hovered() {
@@ -515,13 +514,13 @@ enum WinButton {
     Close,
     Compact,
     Expand,
-    /// Ouvre / ferme le panneau latéral (icône de curseurs).
+    /// Opens / closes the side panel (sliders icon).
     Panel,
-    /// Visualiseur plein écran (icône de coins).
+    /// Fullscreen visualizer (corners icon).
     Fullscreen,
 }
 
-/// Bouton de barre de titre, dessiné à la main.
+/// Title bar button, drawn by hand.
 fn window_button(ui: &mut egui::Ui, kind: WinButton) -> egui::Response {
     window_button_id(ui, Id::NULL.with(("winbtn", kind as u8)), kind)
 }
@@ -550,7 +549,7 @@ fn window_button_id(ui: &mut egui::Ui, id: Id, kind: WinButton) -> egui::Respons
             p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], stroke);
         }
         WinButton::Compact => {
-            // Fenêtre avec une petite fenêtre en bas à droite (« image dans l'image »).
+            // Window with a small window at the bottom right ("picture in picture").
             let outer = Rect::from_center_size(c, Vec2::new(13.0, 10.0));
             p.rect_stroke(outer, CornerRadius::same(2), stroke, StrokeKind::Middle);
             let inner = Rect::from_min_max(outer.center() + Vec2::new(0.5, 0.5), outer.right_bottom() - Vec2::new(1.5, 1.5));
@@ -583,7 +582,7 @@ fn window_button_id(ui: &mut egui::Ui, id: Id, kind: WinButton) -> egui::Respons
     response
 }
 
-/// Bouton rond de lecture (précédent / lecture-pause / suivant).
+/// Round playback button (previous / play-pause / next).
 fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) -> egui::Response {
     let key = match cmd {
         MediaCommand::PlayPause => 0,
@@ -635,11 +634,11 @@ fn format_time(seconds: f32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Barre de progression du morceau. Clic ou glisser pour avancer : renvoie la
-/// position demandée (secondes) au relâchement.
+/// Song progress bar. Click or drag to seek: returns the requested position
+/// (seconds) on release.
 fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, preview: &mut Option<f32>) -> Option<f32> {
-    // Posée à un endroit précis : elle ne doit pas réserver de place dans la
-    // colonne, sinon un vide apparaît sous la carte dès qu'un morceau joue.
+    // Placed at an exact spot: it must not reserve space in the column, or a
+    // gap appears under the card as soon as a song plays.
     let response = ui.interact(rect, Id::NULL.with("progress"), Sense::click_and_drag());
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.dragged(), 0.12);
     let p = ui.painter_at(rect.expand(8.0));
@@ -683,7 +682,7 @@ fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, pre
     seek
 }
 
-/// Volume de sortie. Glisser ou cliquer, double-clic pour revenir au maximum.
+/// Output volume. Drag or click, double-click to go back to the maximum.
 fn volume_slider(ui: &egui::Ui, rect: Rect, value: &mut f32, shown: &mut f32, dt: f32) -> bool {
     let spec = &KNOBS[VOLUME];
     let response = ui.interact(rect, Id::NULL.with("volume"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -708,15 +707,15 @@ fn volume_slider(ui: &egui::Ui, rect: Rect, value: &mut f32, shown: &mut f32, dt
     changed
 }
 
-// --- Potard en anneau --------------------------------------------------------------
+// --- Ring knob ----------------------------------------------------------------------
 
 struct KnobSpec {
     label: &'static str,
-    /// Ce que ça change à l'oreille, affiché au survol.
+    /// What it changes to the ear, shown on hover.
     hint: &'static str,
     min: f32,
     max: f32,
-    /// Valeur à partir de laquelle l'arc est tracé.
+    /// Value the arc is drawn from.
     origin: f32,
     format: fn(f32) -> String,
     field: fn(&mut Settings) -> &mut f32,
@@ -726,7 +725,7 @@ fn pct(v: f32) -> String {
     format!("{:.0} %", v * 100.0)
 }
 
-/// Le timbre d'abord, puis la dynamique. Le volume, en dernier, a son propre curseur.
+/// Tone first, then dynamics. The volume, last, has its own slider.
 const KNOBS: [KnobSpec; 9] = [
     KnobSpec { label: "Bass", hint: "More or less low end.", min: -6.0, max: 12.0, origin: 0.0, format: |v| format!("{v:+.1} dB"), field: |s| &mut s.bass_db },
     KnobSpec { label: "Punch", hint: "Makes the bass come through, even on small headphones.", min: 0.0, max: 1.0, origin: 0.0, format: pct, field: |s| &mut s.bass_boost },
@@ -743,8 +742,8 @@ const VOLUME: usize = 8;
 
 const KNOB_SIZE: Vec2 = Vec2::new(80.0, 112.0);
 
-/// Glisser verticalement pour régler, Maj pour le réglage fin, double-clic pour
-/// revenir à la valeur du preset. `shown` est la valeur affichée (animée).
+/// Drag vertically to adjust, Shift for fine adjustment, double-click to go back to
+/// the preset's value. `shown` is the displayed (animated) value.
 fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec: &KnobSpec, dt: f32) -> bool {
     let (rect, response) = alloc(ui, KNOB_SIZE, Id::NULL.with(("knob", spec.label)), Sense::click_and_drag());
     let ctx = ui.ctx().clone();
@@ -759,7 +758,7 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
         *value = default;
         changed = true;
     }
-    // Suit la souris instantanément, glisse en douceur sinon (changement de preset).
+    // Follows the mouse instantly, glides smoothly otherwise (preset change).
     *shown = if response.dragged() { *value } else { approach(*shown, *value, 14.0, dt) };
 
     let active = response.hovered() || response.dragged();
@@ -784,7 +783,7 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
         arc(&p, center, radius, a, b, width, accent_deep(), accent());
     }
 
-    // Disque central et repère.
+    // Central disc and pointer.
     let disc = 23.0 + hover;
     p.circle_filled(center + Vec2::new(0.0, 2.0), disc, Color32::from_black_alpha(90));
     p.circle_filled(center, disc, mix(SURFACE, TRACK, hover));
@@ -797,9 +796,9 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     changed
 }
 
-// --- Démo ---------------------------------------------------------------------------
+// --- Demo ---------------------------------------------------------------------------
 
-/// Pochette inventée pour le mode démo : dégradé et cercles.
+/// Made-up cover for the demo mode: gradient and circles.
 fn demo_artwork() -> (Vec<u8>, usize) {
     let n = 160usize;
     let mut px = vec![0u8; n * n * 4];
@@ -829,7 +828,7 @@ struct ArtTexture {
 
 pub struct RadioApp<'a> {
     core: &'a mut Core,
-    // Vumètres affichés (avec retombée).
+    // Displayed meters (with fall).
     out_db: [f32; 2],
     gr_db: [f32; COMP_BANDS + 1],
     agc_db: f32,
@@ -837,43 +836,43 @@ pub struct RadioApp<'a> {
     match_db: f32,
     spectrum: [f32; SPECTRUM_BANDS],
     peak_hold: [f32; SPECTRUM_BANDS],
-    /// Énergie des graves, lissée : fait respirer le halo d'ambiance.
+    /// Bass energy, smoothed: makes the ambient glow breathe.
     bass_energy: f32,
-    /// Valeurs affichées des potards (animées vers les vraies valeurs).
+    /// Displayed knob values (animated toward the real ones).
     knob_shown: [f32; KNOBS.len()],
     art: Option<ArtTexture>,
-    /// Vinyle : angle (radians) et vitesse de rotation (radians/s, lissée).
+    /// Vinyl: angle (radians) and rotation speed (radians/s, smoothed).
     vinyl_angle: f32,
     vinyl: vinyl::VinylTextures,
     vinyl_speed: f32,
-    /// Couleur du halo : celle de la pochette si possible, sinon l'accent.
+    /// Glow color: the cover's if possible, else the accent.
     halo: Color32,
-    /// Couleurs du fond animé (animées vers la palette de la pochette).
+    /// Colors of the animated background (animated toward the cover's palette).
     bg_palette: [Color32; 3],
-    /// Position affichée pendant qu'on fait glisser la barre de progression.
+    /// Position displayed while the progress bar is being dragged.
     seek_preview: Option<f32>,
-    /// Dernière position demandée : affichée jusqu'à ce que le lecteur suive.
+    /// Last requested position: displayed until the player catches up.
     pending_seek: Option<(f32, f32)>,
-    /// Test à l'aveugle en cours.
+    /// Blind test in progress.
     blind: Option<panel::BlindTest>,
-    /// Disposition effectivement appliquée à la fenêtre.
+    /// Layout actually applied to the window.
     applied_mode: Option<WindowMode>,
-    /// Réglage du fond flou effectivement appliqué.
+    /// Background blur setting actually applied.
     applied_blur: Option<bool>,
-    /// Hauteur de la fenêtre en mode complet, pour la retrouver après le
-    /// visualiseur (plein écran) ou le mode compact.
+    /// Window height in full mode, to find it again after the visualizer
+    /// (fullscreen) or the compact mode.
     normal_height: f32,
-    /// Bas de la dernière carte de la colonne principale (pour aligner le panneau).
+    /// Bottom of the last card of the main column (to align the panel).
     main_bottom: f32,
-    /// Ouverture animée du panneau latéral (0 à 1).
+    /// Animated opening of the side panel (0 to 1).
     panel_t: f32,
-    /// Élargissement / rétrécissement animé de la fenêtre à l'ouverture du
-    /// panneau : (largeur de départ, largeur visée, instant du départ).
+    /// Animated widening / narrowing of the window when the panel opens: (starting
+    /// width, target width, start time).
     width_anim: Option<(f32, f32, f64)>,
-    /// Boutons de lecture dans l'aperçu de la barre des tâches (Windows).
+    /// Playback buttons in the taskbar preview (Windows).
     thumbbar: platform::ThumbBar,
     new_preset_name: String,
-    /// Défilement animé des paroles (px).
+    /// Animated scrolling of the lyrics (px).
     lyrics_scroll: f32,
     visualizer_since: f32,
     time: f32,
@@ -893,7 +892,7 @@ fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
         fonts.families.entry(family).or_default().insert(0, name.into());
     }
-    // Chiffres des valeurs (repli : JetBrains Mono, pour « ∞ »).
+    // Digits of the values (fallback: JetBrains Mono, for "∞").
     fonts.font_data.insert("oxanium".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Oxanium-SemiBold.ttf"))));
     fonts.families.insert(FontFamily::Name("number".into()), vec!["oxanium".into(), "jetbrains-mono".into()]);
     ctx.set_fonts(fonts);
@@ -913,7 +912,7 @@ impl<'a> RadioApp<'a> {
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         cc.egui_ctx.set_global_style(style);
         install_fonts(&cc.egui_ctx);
-        // Un clic dans le menu de l'icône (ou le raccourci) réveille la fenêtre.
+        // A click in the tray menu (or the shortcut) wakes the window up.
         let ctx = cc.egui_ctx.clone();
         platform::set_waker(Some(Box::new(move || ctx.request_repaint())));
 
@@ -970,7 +969,7 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Mode démo (RADIO_FX_DEMO) : anime les vumètres sans audio.
+    /// Demo mode (RADIO_FX_DEMO): animates the meters without audio.
     fn feed_demo_meters(&self) {
         let m = &self.core.meters;
         let t = self.time;
@@ -996,7 +995,7 @@ impl<'a> RadioApp<'a> {
             self.feed_demo_meters();
         }
         let m = self.core.meters.clone();
-        let fall = 30.0 * dt; // dB par seconde de retombée
+        let fall = 30.0 * dt; // fall in dB per second
         for (shown, p) in self.out_db.iter_mut().zip([m.out_peak_l.take(), m.out_peak_r.take()]) {
             *shown = lin_to_db(p).max(*shown - fall).max(-60.0);
         }
@@ -1004,7 +1003,7 @@ impl<'a> RadioApp<'a> {
             *shown = g.take().max(*shown - fall * 0.6).max(0.0);
         }
         self.agc_db = approach(self.agc_db, m.agc_gain_db.get(), 6.0, dt);
-        // Son arrêté : pas de mesure (la dernière valeur resterait affichée).
+        // Sound stopped: no measurement (the last value would stay displayed).
         let lufs = if self.core.running() || self.demo { m.out_lufs.get().max(-60.0) } else { -60.0 };
         self.lufs = approach(self.lufs, lufs, 4.0, dt);
         self.match_db = approach(self.match_db, m.match_gain_db.get(), 6.0, dt);
@@ -1017,7 +1016,7 @@ impl<'a> RadioApp<'a> {
         self.bass_energy = approach(self.bass_energy, bass, if bass > self.bass_energy { 30.0 } else { 4.0 }, dt);
     }
 
-    /// Recharge la pochette quand le morceau change, et anime les couleurs.
+    /// Reloads the cover when the song changes, and animates the colors.
     fn update_media(&mut self, ctx: &egui::Context, dt: f32) {
         if !self.demo {
             let (version, art) = self.core.media.with(|np| match np {
@@ -1048,7 +1047,7 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Position et durée du morceau, en tenant compte d'une demande de saut récente.
+    /// Position and duration of the song, taking a recent seek request into account.
     fn timeline(&mut self) -> (f32, Option<f32>) {
         if self.demo {
             return (self.time % 210.0 + 37.0, Some(247.0));
@@ -1056,7 +1055,7 @@ impl<'a> RadioApp<'a> {
         let (position, duration) = self.core.media.with(|np| np.map_or((0.0, None), |n| (n.position_now(), n.duration_s)));
         if let Some((target, at)) = self.pending_seek {
             let elapsed = self.time - at;
-            // Le lecteur a suivi, ou on a assez attendu.
+            // The player has caught up, or we have waited long enough.
             if (position - (target + elapsed)).abs() < 2.0 || elapsed > 2.5 {
                 self.pending_seek = None;
             } else {
@@ -1094,13 +1093,13 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Raccourcis de la fenêtre. Ignorés pendant qu'on écrit dans un champ.
+    /// Window shortcuts. Ignored while typing in a field.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        // Sans répétition : garder la touche enfoncée ne saute pas dix morceaux.
+        // No key repeat: holding the key down doesn't skip ten songs.
         let pressed = |key: Key| {
             ctx.input_mut(|i| {
                 let first = i.events.iter().any(|e| {
@@ -1121,7 +1120,7 @@ impl<'a> RadioApp<'a> {
                 self.core.media.send(cmd);
             }
         }
-        // Pendant le test à l'aveugle, O ne doit pas révéler ce qu'on écoute.
+        // During the blind test, O must not reveal what is being played.
         if pressed(Key::O) && self.blind.is_none() {
             self.core.toggle_radio();
         }
@@ -1139,11 +1138,11 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Applique la taille, le niveau et le plein écran de la disposition voulue.
+    /// Applies the size, level and fullscreen state of the wanted layout.
     fn apply_window_mode(&mut self, ctx: &egui::Context) {
         let mode = self.wanted_mode();
         let previous = self.applied_mode;
-        // En mode complet, on retient la hauteur choisie par l'utilisateur.
+        // In full mode, remember the height chosen by the user.
         if matches!(previous, Some(WindowMode::Full | WindowMode::Panel)) {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             if let Some(h) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()))
@@ -1170,13 +1169,13 @@ impl<'a> RadioApp<'a> {
                 cmd(egui::ViewportCommand::Fullscreen(true));
             }
             WindowMode::Full | WindowMode::Panel => {
-                // Premier affichage en mode complet : la taille de départ suffit.
+                // First display in full mode: the starting size is enough.
                 if previous.is_some() || mode == WindowMode::Panel {
                     let width = if mode == WindowMode::Panel { MAIN_W + PANEL_W } else { MAIN_W };
                     cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
                     let current = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()));
                     match (previous, current) {
-                        // Panneau ouvert ou fermé : la fenêtre s'élargit en glissant.
+                        // Panel opened or closed: the window widens with a slide.
                         (Some(WindowMode::Full | WindowMode::Panel), Some(from)) if (from - width).abs() > 1.0 => {
                             cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(MAIN_W, MIN_H)));
                             self.width_anim = Some((from, width, ctx.input(|i| i.time)));
@@ -1193,7 +1192,7 @@ impl<'a> RadioApp<'a> {
         self.applied_mode = Some(mode);
     }
 
-    /// Fait avancer l'élargissement animé de la fenêtre (panneau latéral).
+    /// Advances the animated widening of the window (side panel).
     fn step_width_anim(&mut self, ctx: &egui::Context) {
         const DURATION: f32 = 0.26;
         let Some((from, to, start)) = self.width_anim else { return };
@@ -1208,7 +1207,7 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Opacité d'apparition d'une section : les cartes arrivent l'une après l'autre.
+    /// Appearance opacity of a section: the cards come in one after another.
     fn reveal(&self, index: usize) -> f32 {
         ease_out_cubic((self.time - 0.05 - index as f32 * 0.07) / 0.35)
     }
@@ -1218,7 +1217,7 @@ impl<'a> RadioApp<'a> {
     }
 
     fn radio_anim(&self, ctx: &egui::Context) -> f32 {
-        // Pendant le test à l'aveugle, les couleurs ne doivent rien trahir.
+        // During the blind test, the colors must not give anything away.
         let on = self.core.settings.radio_on || self.blind.is_some();
         ease_out_cubic(ctx.animate_bool_with_time(Id::NULL.with("radio_anim"), on, 0.35))
     }
@@ -1229,8 +1228,8 @@ impl<'a> RadioApp<'a> {
         self.core.set_settings(s);
     }
 
-    /// Fond animé : trois grandes taches de couleur (palette de la pochette) qui
-    /// dérivent lentement et respirent avec les graves.
+    /// Animated background: three large color blobs (the cover's palette) that drift
+    /// slowly and breathe with the bass.
     fn draw_ambient(&self, ui: &egui::Ui, rect: Rect) {
         let p = ui.painter().with_clip_rect(rect.shrink(1.0));
         let t = self.time;
@@ -1248,18 +1247,18 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Mipmaps : la pochette est réduite à ~50 px sur le vinyle, sans eux elle
-    /// scintille et paraît pixelisée en tournant.
+    /// Mipmaps: the cover is reduced to ~50 px on the vinyl; without them, it flickers
+    /// and looks pixelated while spinning.
     const ART_TEXTURE: egui::TextureOptions = egui::TextureOptions {
         mipmap_mode: Some(egui::TextureFilter::Linear),
         ..egui::TextureOptions::LINEAR
     };
 
-    /// Vitesse d'un 33 tours, en radians par seconde.
+    /// Speed of a 33 rpm record, in radians per second.
     const VINYL_SPEED: f32 = 33.333 / 60.0 * std::f32::consts::TAU;
 
-    /// Fait tourner le vinyle : il démarre et s'arrête en douceur, comme une
-    /// platine, et ne coûte plus rien une fois à l'arrêt.
+    /// Spins the vinyl: it starts and stops gently, like a turntable, and costs nothing
+    /// once stopped.
     fn step_vinyl(&mut self, dt: f32) {
         let playing = self.now_playing().is_some_and(|(_, _, playing)| playing);
         let target = if playing { Self::VINYL_SPEED } else { 0.0 };
@@ -1270,8 +1269,8 @@ impl<'a> RadioApp<'a> {
         self.vinyl_angle = (self.vinyl_angle + self.vinyl_speed * dt) % std::f32::consts::TAU;
     }
 
-    /// Vinyle dans `rect` : la pochette sert d'étiquette et tourne avec le disque,
-    /// les sillons et le reflet de lumière restent fixes.
+    /// Vinyl in `rect`: the cover is the label and spins with the record, the grooves
+    /// and the light reflection stay still.
     fn draw_art(&self, ui: &egui::Ui, rect: Rect) {
         use std::f32::consts::TAU;
         let p = ui.painter();
@@ -1282,7 +1281,7 @@ impl<'a> RadioApp<'a> {
             glow(p, c, r * 1.8, art.dominant, 0.5 + self.bass_energy);
         }
 
-        // Ombre portée, puis le disque (matière + reflets, teintés par l'accent).
+        // Drop shadow, then the record (material + reflections, tinted by the accent).
         p.circle_filled(c + Vec2::new(0.0, r * 0.05), r * 1.01, Color32::from_black_alpha(70));
         let square = Rect::from_center_size(c, Vec2::splat(2.0 * r));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -1290,11 +1289,11 @@ impl<'a> RadioApp<'a> {
         p.image(self.vinyl.shine.id(), square, uv, vinyl::shine_tint(accent()));
         let segs = 96;
 
-        // Étiquette : la pochette, tournée de l'angle du disque.
+        // Label: the cover, rotated by the angle of the record.
         match &self.art {
             Some(art) => {
-                // Le maillage n'est pas anti-crénelé par egui : on ajoute un
-                // anneau d'un pixel qui passe en transparent sur le bord.
+                // egui doesn't antialias the mesh: add a one-pixel ring that fades
+                // to transparent at the edge.
                 let feather = 1.0 / ui.ctx().pixels_per_point();
                 let mut label = egui::Mesh::with_texture(art.texture.id());
                 label.vertices.push(egui::epaint::Vertex { pos: c, uv: Pos2::new(0.5, 0.5), color: Color32::WHITE });
@@ -1315,14 +1314,14 @@ impl<'a> RadioApp<'a> {
                 p.add(egui::Shape::mesh(label));
             }
             None => {
-                // Pas de pochette : étiquette à la couleur d'accent, avec un repère
-                // pour voir le disque tourner.
+                // No cover: label in the accent color, with a mark to see the record
+                // spin.
                 p.circle_filled(c, label_r, mix(accent_deep(), SURFACE, 0.35));
                 let mark = Vec2::new(self.vinyl_angle.cos(), self.vinyl_angle.sin());
                 p.line_segment([c + mark * label_r * 0.35, c + mark * label_r * 0.8], Stroke::new((r * 0.05).max(1.5), accent()));
             }
         }
-        // Reflet sur l'étiquette, fixe lui aussi : plus fort face à la lampe.
+        // Reflection on the label, also still: stronger facing the lamp.
         let mut gloss = egui::Mesh::default();
         gloss.colored_vertex(c, Color32::TRANSPARENT);
         for k in 0..=segs {
@@ -1335,24 +1334,24 @@ impl<'a> RadioApp<'a> {
         }
         p.add(egui::Shape::mesh(gloss));
         p.circle_stroke(c, label_r + 0.3, Stroke::new(1.0, Color32::from_black_alpha(110)));
-        // Trou central.
+        // Center hole.
         let hole = (r * 0.045).max(1.8);
         p.circle_filled(c, hole * 1.9, Color32::from_white_alpha(18));
         p.circle_filled(c, hole, Color32::from_rgb(0x0b, 0x0b, 0x0d));
     }
 
-    // --- Mode complet ------------------------------------------------------------
+    // --- Full mode ---------------------------------------------------------------
 
     fn draw_header(&mut self, ui: &mut egui::Ui) {
-        // Toute la barre sert à déplacer la fenêtre (les boutons dessinés ensuite
-        // passent devant et gardent leurs clics).
+        // The whole bar moves the window (the buttons drawn afterwards are on top and
+        // keep their clicks).
         let (rect, drag) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click_and_drag());
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         let p = ui.painter();
 
-        // Logo : petite forme d'onde qui danse avec le spectre.
+        // Logo: small waveform that dances with the spectrum.
         let live = self.core.running() || self.demo;
         let base = Pos2::new(rect.left() + 2.0, rect.center().y);
         for i in 0..6 {
@@ -1366,7 +1365,7 @@ impl<'a> RadioApp<'a> {
         }
         p.text(Pos2::new(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, "radio fx", FontId::proportional(22.0), TEXT);
 
-        // Pastille d'état.
+        // Status pill.
         let running = self.core.running();
         let (label, color) = match (&self.core.engine, self.core.settings.radio_on) {
             _ if self.blind.is_some() => ("Blind test".to_string(), accent()),
@@ -1386,14 +1385,14 @@ impl<'a> RadioApp<'a> {
         p.rect_filled(pill, CornerRadius::same(13), SURFACE);
         let dot = pill.left_center() + Vec2::new(14.0, 0.0);
         if running {
-            // Onde qui s'étend depuis le point, comme un signal radio.
+            // Wave spreading from the dot, like a radio signal.
             let wave = (self.time * 0.8).fract();
             p.circle_stroke(dot, 4.0 + 8.0 * wave, Stroke::new(1.5, color.gamma_multiply(1.0 - wave)));
         }
         p.circle_filled(dot, 4.0, color);
         p.galley(pill.left_center() + Vec2::new(26.0, -galley.size().y / 2.0), galley, TEXT);
 
-        // Mise à jour disponible : bouton à côté de la pastille.
+        // Update available: button next to the pill.
         let update = self.core.updater.state();
         let update_label = match update {
             UpdateState::Available { .. } => Some("Update"),
@@ -1414,7 +1413,7 @@ impl<'a> RadioApp<'a> {
             }
         }
 
-        // À droite : marche / arrêt, puis compact, réduire et fermer.
+        // On the right: power, then panel, compact, minimize and close.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 192.0, rect.top()), rect.right_bottom()))
@@ -1464,14 +1463,14 @@ impl<'a> RadioApp<'a> {
         let radio = self.radio_anim(&ctx);
         let left_w = 276.0;
 
-        // Sélecteur original / radio.
+        // Original / radio selector.
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(inner.min, Vec2::new(left_w, 40.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
         if let Some(test) = &self.blind {
-            // Pendant le test : A / B, synchronisé avec l'onglet Test.
+            // During the test: A / B, in sync with the Test tab.
             let listening = test.listening;
             if let Some(i) = segmented(&mut child, Id::NULL.with("mode_blind"), Vec2::new(left_w, 40.0), &["A", "B"], Some(listening)) {
                 if let Some(t) = &mut self.blind {
@@ -1486,9 +1485,9 @@ impl<'a> RadioApp<'a> {
             }
         }
 
-        // Morceau en cours, ou message d'état.
+        // Current song, or status message.
         let block = Rect::from_min_size(inner.min + Vec2::new(0.0, 52.0), Vec2::new(left_w, 98.0));
-        // Le vinyle à gauche ; titre, progression et boutons à sa droite.
+        // The vinyl on the left; title, progress and buttons on its right.
         let art_rect = Rect::from_min_size(block.min, Vec2::splat(block.height()));
         let tx = art_rect.right() + 14.0;
         let tw = block.right() - tx;
@@ -1502,7 +1501,7 @@ impl<'a> RadioApp<'a> {
             text_ellipsis(p, Pos2::new(tx, block.top()), &title, 14.0, TEXT, tw);
             text_ellipsis(p, Pos2::new(tx, block.top() + 19.0), &artist, 12.0, MUTED, tw);
 
-            // Progression : la position demandée reste affichée le temps que le lecteur suive.
+            // Progress: the requested position stays displayed until the player catches up.
             let (position, duration) = self.timeline();
             if let Some(duration) = duration {
                 let bar = Rect::from_min_size(Pos2::new(tx, block.top() + 38.0), Vec2::new(tw, 12.0));
@@ -1515,7 +1514,7 @@ impl<'a> RadioApp<'a> {
                 number(ui.painter(), Pos2::new(block.right(), y), Align2::RIGHT_CENTER, &format_time(duration), 10.0, VALUE);
             }
 
-            // Boutons centrés sous la progression.
+            // Buttons centered under the progress bar.
             let row_w = 3.0 * 30.0 + 2.0 * 10.0;
             let mut controls = ui.new_child(
                 egui::UiBuilder::new()
@@ -1536,7 +1535,7 @@ impl<'a> RadioApp<'a> {
             text_ellipsis(p, Pos2::new(tx, block.center().y + 2.0), &format!("Play a song in {app}"), 12.0, MUTED, tw);
         }
 
-        // Volume égal + volume perçu.
+        // Match volume + perceived loudness.
         let row_y = inner.bottom() - 46.0;
         let mut toggle_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1555,10 +1554,10 @@ impl<'a> RadioApp<'a> {
         let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
         number(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, VALUE);
 
-        // Niveaux de sortie L / R.
+        // L / R output levels.
         for (i, ch) in ["L", "R"].iter().enumerate() {
             let y = inner.bottom() - 23.0 + i as f32 * 17.0;
-            // JetBrains Mono : le R de Space Grotesk ressemble à un A à cette taille.
+            // JetBrains Mono: Space Grotesk's R looks like an A at this size.
             mono(p, Pos2::new(inner.left(), y - 1.0), Align2::LEFT_CENTER, ch, 11.5, MUTED);
             let bar = Rect::from_min_size(Pos2::new(inner.left() + 16.0, y - 3.0), Vec2::new(left_w - 70.0, 6.0));
             level_meter(p, bar, self.out_db[i], 48.0);
@@ -1566,14 +1565,14 @@ impl<'a> RadioApp<'a> {
             number(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, VALUE);
         }
 
-        // Analyseur de spectre, avec halo teinté par la pochette.
+        // Spectrum analyzer, with a glow tinted by the cover.
         let spec = Rect::from_min_max(Pos2::new(inner.left() + left_w + 18.0, inner.top()), inner.right_bottom());
         p.rect_filled(spec, CornerRadius::same(10), inset_fill());
         let spec_p = p.with_clip_rect(spec.shrink(1.0));
         glow(&spec_p, Pos2::new(spec.center().x, spec.bottom() - 40.0), spec.width() * 0.6, self.halo, radio * (0.25 + self.bass_energy * 1.6));
         let area = Rect::from_min_max(spec.min + Vec2::new(12.0, 14.0), Pos2::new(spec.right() - 12.0, spec.bottom() - 46.0));
         spectrum_bars(&spec_p, area, &self.spectrum, &self.peak_hold, radio, true);
-        // Bouton du visualiseur plein écran, dans le coin du spectre.
+        // Fullscreen visualizer button, in the corner of the spectrum.
         let mut corner = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(Pos2::new(spec.right() - 36.0, spec.top() + 6.0), Vec2::splat(30.0)))
@@ -1582,7 +1581,7 @@ impl<'a> RadioApp<'a> {
         if window_button(&mut corner, WinButton::Fullscreen).on_hover_text("Fullscreen visualizer").clicked() {
             self.core.visualizer = true;
         }
-        // Repères de fréquence (bandes espacées en log de 40 Hz à 16 kHz).
+        // Frequency marks (bands log-spaced from 40 Hz to 16 kHz).
         let bw = area.width() / SPECTRUM_BANDS as f32;
         for (label, hz) in [("60", 60.0f32), ("250", 250.0), ("1k", 1000.0), ("4k", 4000.0), ("16k", 16000.0)] {
             let f = (hz / 40.0).ln() / (16000.0f32 / 40.0).ln();
@@ -1598,7 +1597,7 @@ impl<'a> RadioApp<'a> {
         let slot = (area.width() - split) / VOLUME as f32;
         let x_of = |i: usize| area.left() + slot * i as f32 + if i >= TONE_KNOBS { split } else { 0.0 };
 
-        // Deux familles : le timbre et la dynamique.
+        // Two families: tone and dynamics.
         let p = ui.painter();
         text(p, Pos2::new(rect.left() + PAD, rect.top() + 14.0), Align2::LEFT_TOP, "Tone", 13.0, MUTED);
         text(p, Pos2::new(x_of(TONE_KNOBS) + 8.0, rect.top() + 14.0), Align2::LEFT_TOP, "Dynamics", 13.0, MUTED);
@@ -1620,7 +1619,7 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    /// Ligne du bas : ce que fait la compression à gauche, le volume à droite.
+    /// Bottom row: what the compression does on the left, the volume on the right.
     fn draw_dynamics(&mut self, ui: &mut egui::Ui, dt: f32) {
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 98.0), Sense::hover());
         self.main_bottom = row.bottom();
@@ -1633,7 +1632,7 @@ impl<'a> RadioApp<'a> {
         let left = half(Rect::from_min_max(row.min, Pos2::new(split - 14.0, row.bottom())), "Gain reduction");
         let right = half(Rect::from_min_max(Pos2::new(split, row.top()), row.max), "Volume");
 
-        // Compression par bande, dans l'ordre des fréquences, puis le limiteur.
+        // Compression per band, in frequency order, then the limiter.
         let p = ui.painter();
         let labels = ["Bass", "Low mids", "Mids", "Presence", "Treble", "Limiter"];
         let gap = 11.0;
@@ -1647,7 +1646,7 @@ impl<'a> RadioApp<'a> {
             number(p, Pos2::new(x, left.top() + 77.0), Align2::LEFT_CENTER, &value, 10.5, VALUE);
         }
 
-        // Volume de sortie : un curseur, le seul réglage qui n'est pas un effet.
+        // Output volume: a slider, the only setting that isn't an effect.
         let mut s = self.core.settings;
         let bar = Rect::from_min_size(Pos2::new(right.left() + PAD, right.top() + 36.0), Vec2::new(volume_w - 2.0 * PAD, 16.0));
         if volume_slider(ui, bar, &mut s.out_db, &mut self.knob_shown[VOLUME], dt) {
@@ -1702,7 +1701,7 @@ impl<'a> RadioApp<'a> {
         let full = ui.max_rect();
         self.draw_ambient(ui, full);
 
-        // En-tête fixe sur toute la largeur : il sert aussi de barre de titre.
+        // Fixed header over the full width: it is also the title bar.
         let header_opacity = self.reveal(0);
         egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 14, top: 12, bottom: 0 }).show(ui, |ui| {
             ui.multiply_opacity(header_opacity);
@@ -1710,7 +1709,7 @@ impl<'a> RadioApp<'a> {
         });
         let body_top = ui.cursor().top();
 
-        // Colonne principale.
+        // Main column.
         let main_rect = Rect::from_min_max(Pos2::new(full.left(), body_top), Pos2::new(full.left() + MAIN_W, full.bottom()));
         let mut main = ui.new_child(egui::UiBuilder::new().max_rect(main_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         let scrolled = egui::ScrollArea::vertical().id_salt("main_scroll").auto_shrink(false).show(&mut main, |ui| {
@@ -1732,22 +1731,22 @@ impl<'a> RadioApp<'a> {
             });
         });
 
-        // Panneau latéral : glisse depuis la droite en apparaissant.
+        // Side panel: slides in from the right.
         self.panel_t = approach(self.panel_t, if self.core.panel_open { 1.0 } else { 0.0 }, 14.0, dt);
-        // Pendant la fermeture, le panneau reste dessiné le temps que la fenêtre
-        // se resserre par-dessus.
+        // While closing, the panel stays drawn until the window narrows over
+        // it.
         let closing = !self.core.panel_open && self.width_anim.is_some_and(|(from, to, _)| to < from);
         if (self.core.panel_open || closing) && full.width() > MAIN_W + 40.0 {
             let t = ease_out_cubic(self.panel_t);
             let offset = (1.0 - t) * 40.0;
-            // Le bas du panneau s'aligne sur la dernière carte de gauche (sans tenir
-            // compte du défilement de la colonne).
+            // The bottom of the panel lines up with the last card on the left
+            // (ignoring the scrolling of the column).
             let natural_bottom = self.main_bottom + scrolled.state.clamped_offset().y;
             let bottom = if natural_bottom > body_top + 200.0 { natural_bottom.min(full.bottom() - 20.0) } else { full.bottom() - 20.0 };
             let panel_rect = Rect::from_min_max(
                 Pos2::new(full.left() + MAIN_W + offset, body_top + 8.0),
-                // Largeur fixe : la fenêtre qui s'élargit dévoile le panneau au lieu
-                // de le recomposer à chaque image.
+                // Fixed width: the widening window reveals the panel instead of laying
+                // it out again on every frame.
                 Pos2::new(full.right().max(full.left() + MAIN_W + PANEL_W) - 20.0 + offset, bottom),
             );
             let p = ui.painter();
@@ -1763,7 +1762,7 @@ impl<'a> RadioApp<'a> {
             self.draw_panel(&mut panel);
         }
 
-        // Redimensionnement : bord du bas et coin bas-droit (plus de bordure système).
+        // Resizing: bottom edge and bottom right corner (there is no system border).
         let grip = Rect::from_min_max(full.right_bottom() - Vec2::splat(18.0), full.right_bottom());
         let bottom = Rect::from_min_max(Pos2::new(full.left() + 12.0, full.bottom() - 5.0), Pos2::new(grip.left(), full.bottom()));
         for (zone, dir, cursor, name) in [
@@ -1783,13 +1782,13 @@ impl<'a> RadioApp<'a> {
         }
     }
 
-    // --- Mode compact ---------------------------------------------------------
+    // --- Compact mode ---------------------------------------------------------
 
     fn draw_mini(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
         self.draw_ambient(ui, full);
-        // Toute la barre sert à déplacer la fenêtre.
+        // The whole bar moves the window.
         let drag = ui.interact(full, Id::NULL.with("mini_drag"), Sense::click_and_drag());
         if drag.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -1800,11 +1799,11 @@ impl<'a> RadioApp<'a> {
         let radio = self.radio_anim(&ctx);
         let inner = full.shrink(10.0);
 
-        // Pochette.
+        // Cover.
         let art_rect = Rect::from_min_size(inner.min, Vec2::splat(inner.height()));
         self.draw_art(ui, art_rect);
 
-        // Titre / artiste, et fine barre de progression dessous.
+        // Title / artist, and a thin progress bar below.
         let tx = art_rect.right() + 12.0;
         let tw = 160.0;
         let now = self.now_playing();
@@ -1826,7 +1825,7 @@ impl<'a> RadioApp<'a> {
             }
         }
 
-        // Précédent / lecture / suivant.
+        // Previous / play / next.
         let controls = Rect::from_min_size(Pos2::new(tx + tw + 12.0, inner.top()), Vec2::new(92.0, inner.height()));
         let mut ctl = ui.new_child(
             egui::UiBuilder::new()
@@ -1843,13 +1842,13 @@ impl<'a> RadioApp<'a> {
             }
         }
 
-        // Mini spectre.
+        // Mini spectrum.
         let p = ui.painter();
         let spec = Rect::from_min_size(Pos2::new(controls.right() + 12.0, inner.top() + 6.0), Vec2::new(96.0, inner.height() - 12.0));
         glow(p, spec.center(), spec.width() * 0.6, self.halo, radio * self.bass_energy * 1.2);
         spectrum_bars(p, spec, &self.spectrum, &self.peak_hold, radio, false);
 
-        // Original / Radio, puis agrandir et fermer.
+        // Original / Radio, then expand and close.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(Pos2::new(spec.right() + 12.0, inner.top()), inner.right_bottom()))
@@ -1879,7 +1878,7 @@ impl<'a> RadioApp<'a> {
     }
 }
 
-/// Fermer la fenêtre pendant un test à l'aveugle remet les réglages d'avant.
+/// Closing the window during a blind test restores the previous settings.
 impl Drop for RadioApp<'_> {
     fn drop(&mut self) {
         platform::set_waker(None);
@@ -1925,15 +1924,15 @@ impl eframe::App for RadioApp<'_> {
         self.core.save_if_due();
         self.update_meters(dt);
         self.update_media(&ctx, dt);
-        // Cadence : 60 images/s quand du son passe, moins quand rien ne bouge
-        // (les animations demandent elles-mêmes les images dont elles ont besoin).
+        // Pace: 60 fps when there is sound, less when nothing moves (animations
+        // request the frames they need themselves).
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let sound = self.demo || self.out_db.iter().any(|&d| d > -55.0) || self.spectrum.iter().any(|&v| v > 0.01);
         let interval = match (minimized, self.core.running(), sound) {
             (true, _, _) => 250,
             (false, true, true) => 16,
-            // Le vinyle tourne : 60 images/s aussi, mais pas plus (un écran à 144 Hz
-            // ferait travailler la carte graphique pour rien).
+            // The vinyl is spinning: 60 fps too, but no more (a 144 Hz screen would
+            // make the graphics card work for nothing).
             (false, _, _) if self.vinyl_speed > 0.0 || self.core.visualizer => 16,
             (false, true, false) => 33,
             (false, false, _) => 50,
@@ -1945,7 +1944,7 @@ impl eframe::App for RadioApp<'_> {
         ui.painter().rect_filled(full, window_radius, window_fill());
         ui.painter().rect_stroke(full, window_radius, Stroke::new(1.0, CARD_BORDER), StrokeKind::Inside);
 
-        // Fichier de config APO glissé sur la fenêtre : import comme correction casque.
+        // APO config file dropped on the window: import it as the headphone correction.
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
         });

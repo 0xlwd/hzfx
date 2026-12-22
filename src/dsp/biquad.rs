@@ -1,4 +1,4 @@
-//! Filtres biquad (formules RBJ « Audio EQ Cookbook »), forme transposée directe II.
+//! Biquad filters (RBJ "Audio EQ Cookbook" formulas), transposed direct form II.
 
 use std::f32::consts::PI;
 
@@ -40,7 +40,7 @@ impl Coeffs {
         Self::normalize(-b1 / 2.0, b1, -b1 / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
     }
 
-    /// Passe-bande, gain de 0 dB au centre.
+    /// Band-pass, 0 dB gain at the center.
     pub fn bandpass(sr: f32, freq: f32, q: f32) -> Self {
         let (cos, alpha, _) = Self::w0_alpha(sr, freq, q);
         Self::normalize(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
@@ -71,12 +71,12 @@ impl Coeffs {
         )
     }
 
-    /// Plateau grave (pente S = 1, soit Q = 1/√2).
+    /// Low shelf (slope S = 1, so Q = 1/√2).
     pub fn low_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
         Self::low_shelf_q(sr, freq, gain_db, std::f32::consts::FRAC_1_SQRT_2)
     }
 
-    /// Plateau aigu (pente S = 1, soit Q = 1/√2).
+    /// High shelf (slope S = 1, so Q = 1/√2).
     pub fn high_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
         Self::high_shelf_q(sr, freq, gain_db, std::f32::consts::FRAC_1_SQRT_2)
     }
@@ -109,7 +109,7 @@ impl Coeffs {
         )
     }
 
-    /// Gain (dB) de ce filtre à la fréquence `freq`, pour tracer les courbes d'EQ.
+    /// Gain (dB) of this filter at frequency `freq`, to draw the EQ curves.
     pub fn magnitude_db(&self, sr: f32, freq: f32) -> f32 {
         let w = 2.0 * std::f64::consts::PI * freq as f64 / sr as f64;
         let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
@@ -121,7 +121,7 @@ impl Coeffs {
     }
 }
 
-/// Un biquad mono avec son état interne.
+/// A mono biquad with its internal state.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Biquad {
     c: Coeffs,
@@ -134,7 +134,7 @@ impl Biquad {
         Self { c, z1: 0.0, z2: 0.0 }
     }
 
-    /// Change les coefficients sans remettre l'état à zéro (pas de clic).
+    /// Changes the coefficients without resetting the state (no click).
     pub fn set(&mut self, c: Coeffs) {
         self.c = c;
     }

@@ -10,8 +10,8 @@ permissions:
   contents: write
 
 env:
-  # Release publiée et suivie par les mises à jour de l'app : « latest » pour main,
-  # « experimental » pour la branche de test (capture directe de Spotify).
+  # Release published here and followed by the app's updates: "latest" for main,
+  # "experimental" for the test branch (Spotify direct capture).
   RADIO_FX_CHANNEL: ${{ github.ref_name == 'main' && 'latest' || 'experimental' }}
 
 jobs:
@@ -24,9 +24,9 @@ jobs:
       - run: cargo test
       - run: cargo build --release
 
-      # L'exe est publié dans une release plutôt qu'en artefact : les fichiers de
-      # release ne comptent pas dans le quota de stockage d'Actions.
-      - name: Publier la release
+      # The exe goes into a release rather than an artifact: release files
+      # don't count toward the Actions storage quota.
+      - name: Publish the release
         if: github.event_name != 'pull_request'
         shell: bash
         env:
@@ -35,26 +35,26 @@ jobs:
           git tag -f "$RADIO_FX_CHANNEL"
           git push -f origin "$RADIO_FX_CHANNEL"
           if [ "$RADIO_FX_CHANNEL" = latest ]; then
-            title="Dernier build"
+            title="Latest build"
           else
             title="Experimental: Spotify without VB-CABLE"
           fi
           gh release view "$RADIO_FX_CHANNEL" >/dev/null 2>&1 || \
-            gh release create "$RADIO_FX_CHANNEL" --title "$title" --notes "Build automatique." --prerelease
+            gh release create "$RADIO_FX_CHANNEL" --title "$title" --notes "Automatic build." --prerelease
           gh release upload "$RADIO_FX_CHANNEL" target/release/radio-fx.exe --clobber
-          # Le commit dans les notes permet à l'app de savoir si elle est à jour.
+          # The commit in the notes lets the app know whether it is up to date.
           gh release edit "$RADIO_FX_CHANNEL" --notes "commit: $GITHUB_SHA"
-          # Les versions de test de la capture directe suivent la release
-          # « experimental » : on y met aussi le build principal, pour qu'elles
-          # passent d'elles-mêmes sur « latest » à leur prochaine mise à jour.
+          # Test versions of the direct capture follow the "experimental"
+          # release: the main build goes there too, so they move to "latest"
+          # on their own at their next update.
           if [ "$RADIO_FX_CHANNEL" = latest ] && gh release view experimental >/dev/null 2>&1; then
             gh release upload experimental target/release/radio-fx.exe --clobber
             gh release edit experimental --notes "commit: $GITHUB_SHA"
           fi
 
   macos:
-    # Après Windows : c'est ce job qui crée la release « latest ». Pas de build
-    # Mac pour la branche expérimentale (la capture directe est propre à Windows).
+    # After Windows: that job creates the "latest" release. No Mac build
+    # for the experimental branch (direct capture is Windows only).
     needs: windows
     if: github.ref_name == 'main' || github.event_name == 'pull_request'
     runs-on: macos-latest
@@ -65,7 +65,7 @@ jobs:
       - run: cargo test
       - run: cargo build --release
       - run: ./packaging/macos/bundle.sh
-      - name: Ajouter l'app Mac à la release latest
+      - name: Add the Mac app to the latest release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}

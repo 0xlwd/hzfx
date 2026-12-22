@@ -1,5 +1,5 @@
-//! Les presets : une tuile chacun, avec ce qu'il fait en trois mots et une petite
-//! forme d'onde. Plus le preset compresse, plus les barres sont égales et hautes.
+//! The presets: one tile each, with what it does in three words and a small waveform.
+//! The more a preset compresses, the taller and more even its bars.
 
 use super::*;
 use crate::params::Tone;
@@ -7,12 +7,12 @@ use crate::params::Tone;
 const TILE_H: f32 = 96.0;
 const BARS: usize = 22;
 
-/// Ce que fait chaque preset, dans l'ordre de `PRESETS`, puis les réglages perso.
+/// What each preset does, in the order of `PRESETS`, then the custom settings.
 const HINTS: [&str; 5] = ["A light touch", "Classic radio sound", "Big bass, very loud", "Clear at low volume", "Your own settings"];
 
-/// Hauteurs des barres (0 à 1) d'un même extrait, passé par ce réglage.
+/// Bar heights (0 to 1) of the same excerpt, run through this setting.
 fn waveform(tone: &Tone) -> [f32; BARS] {
-    // Extrait inventé : des temps forts, des creux, une fin plus calme.
+    // Made-up excerpt: strong beats, dips, a quieter end.
     const SOURCE: [f32; BARS] = [
         0.22, 0.46, 0.95, 0.58, 0.34, 0.62, 0.28, 0.80, 0.50, 0.24, 0.40, 1.0, 0.66, 0.36, 0.20, 0.54, 0.86, 0.44, 0.26, 0.38, 0.18, 0.12,
     ];
@@ -24,7 +24,7 @@ impl RadioApp<'_> {
     pub(super) fn draw_presets(&mut self, ui: &mut egui::Ui) {
         let rect = card(ui, 158.0, Some("Presets"));
 
-        // Type de radio, en haut à droite.
+        // Kind of radio, at the top right.
         let station_w = 216.0;
         let mut corner = ui.new_child(
             egui::UiBuilder::new()
@@ -43,7 +43,7 @@ impl RadioApp<'_> {
         let gap = 8.0;
         let w = (rect.width() - 2.0 * PAD - gap * (n - 1) as f32) / n as f32;
         for (i, hint) in HINTS.iter().enumerate().take(n) {
-            // La dernière tuile : les réglages perso, vides tant qu'on n'a rien touché.
+            // The last tile: the custom settings, empty until something is changed.
             let tone = PRESETS.get(i).map(|p| p.tone).or(self.core.custom_tone);
             let name = PRESETS.get(i).map_or("Custom", |p| p.name);
             let tile = Rect::from_min_size(Pos2::new(rect.left() + PAD + i as f32 * (w + gap), rect.bottom() - 14.0 - TILE_H), Vec2::new(w, TILE_H));
@@ -77,7 +77,7 @@ impl RadioApp<'_> {
         text(&p, Pos2::new(x, rect.top() + 9.0), Align2::LEFT_TOP, name, 14.0, mix(mix(VALUE, TEXT, hover), TEXT, on).gamma_multiply(fade));
         text_ellipsis(&p, Pos2::new(x, rect.top() + 28.0), hint, 10.5, mix(MUTED, VALUE, on * 0.6).gamma_multiply(fade), rect.width() - 16.0);
 
-        // Forme d'onde.
+        // Waveform.
         let heights = tone.map_or([0.08; BARS], waveform);
         let step = (rect.width() - 22.0) / BARS as f32;
         let mid = rect.bottom() - 25.0;

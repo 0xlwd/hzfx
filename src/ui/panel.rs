@@ -1,4 +1,4 @@
-//! Panneau latéral à onglets : égaliseur, casque, presets, paroles, réglages.
+//! Side panel with tabs: equalizer, headphones, presets, lyrics, test, settings.
 
 use super::eq_graph::{self, Axes};
 use super::*;
@@ -9,29 +9,29 @@ use crate::params::{CrossfeedMode, FilterSet};
 
 pub(super) const TABS: [&str; 6] = ["EQ", "Phones", "Presets", "Lyrics", "Test", "Settings"];
 
-/// Nombre de manches d'un test à l'aveugle.
+/// Number of rounds of a blind test.
 const BLIND_ROUNDS: usize = 5;
 
-/// Test à l'aveugle : A et B sont l'original et la radio, dans un ordre tiré au
-/// hasard à chaque manche, à volume égal. On note lequel l'utilisateur préfère.
+/// Blind test: A and B are the original and the radio, in a random order on each
+/// round, at equal volume. It notes which one the user prefers.
 pub(super) struct BlindTest {
     rng: u64,
-    /// La radio est-elle « A » dans cette manche ?
+    /// Is the radio "A" in this round?
     a_is_radio: bool,
-    /// Écoute en cours : 0 = A, 1 = B.
+    /// Now listening to: 0 = A, 1 = B.
     pub listening: usize,
-    /// Pour chaque manche jouée : la radio a-t-elle été préférée ?
+    /// For each round played: was the radio preferred?
     picks: Vec<bool>,
-    /// Révélation de la manche qui vient d'être jouée (préféré la radio ?, instant).
+    /// Reveal of the round just played (radio preferred?, time).
     reveal: Option<(bool, f32)>,
-    /// Réglages à remettre à la fin.
+    /// Settings to restore at the end.
     saved_radio_on: bool,
     saved_match: bool,
 }
 
 impl BlindTest {
     fn next_random(&mut self) -> bool {
-        // xorshift64 : largement suffisant pour tirer à pile ou face.
+        // xorshift64: more than enough for a coin toss.
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
@@ -69,13 +69,13 @@ impl RadioApp<'_> {
         ui.add_space(46.0);
 
         let tab = self.core.panel_tab;
-        // Chaque onglet glisse légèrement à son apparition.
+        // Each tab slides in slightly when it appears.
         let t = super::animate_eased(ui.ctx(), Id::NULL.with("tab_anim"), tab as f32, 0.25);
         let settle = 1.0 - (t - tab as f32).abs().min(1.0);
         ui.multiply_opacity(0.4 + 0.6 * settle);
 
         egui::ScrollArea::vertical().id_salt("panel_scroll").auto_shrink(false).show(ui, |ui| {
-            // Largeur fixe : les textes reviennent à la ligne au lieu de déborder.
+            // Fixed width: texts wrap instead of overflowing.
             ui.set_width(width - 14.0);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.spacing_mut().item_spacing.y = 10.0;
@@ -134,7 +134,7 @@ impl RadioApp<'_> {
                 }
                 ui.label(egui::RichText::new("Headphone correction").color(TEXT));
             });
-            // Échelle adaptée à l'amplitude de la correction.
+            // Scale adapted to the size of the correction.
             let peak = (0..=60)
                 .map(|i| response_db(&set, 48_000.0, 20.0 * 1000f32.powf(i as f32 / 60.0)).abs())
                 .fold(0.0f32, f32::max);
@@ -251,7 +251,7 @@ impl RadioApp<'_> {
 
     fn tab_lyrics(&mut self, ui: &mut egui::Ui) {
         if self.demo {
-            // Paroles inventées, juste pour voir le rendu sans audio.
+            // Made-up lyrics, just to see the result without audio.
             let lines: Vec<LyricLine> = [
                 "First demo line",
                 "The text scrolls with the song",
@@ -295,21 +295,21 @@ impl RadioApp<'_> {
         note(ui, "Lyrics: LRCLIB (lrclib.net)");
     }
 
-    /// Paroles qui défilent : la ligne en cours au centre, les autres s'estompent.
+    /// Scrolling lyrics: the current line in the center, the others fade out.
     fn synced_lyrics(&mut self, ui: &mut egui::Ui, lines: &[LyricLine], position: f32) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 440.0), Sense::hover());
         let p = ui.painter().with_clip_rect(rect);
         let current = Lyrics::current_line(lines, position);
         let width = rect.width() - 16.0;
 
-        // Hauteurs réelles des lignes (elles peuvent passer sur deux lignes).
+        // Actual line heights (they can wrap onto two rows).
         let galleys: Vec<_> = lines
             .iter()
             .enumerate()
             .map(|(i, l)| {
                 let on = Some(i) == current;
                 let text = if l.text.is_empty() { "…".to_string() } else { l.text.clone() };
-                // Couleur « à remplir » : chaque ligne reçoit la sienne au dessin.
+                // Placeholder color: each line gets its own when drawn.
                 p.layout(text, FontId::proportional(if on { 19.0 } else { 15.5 }), Color32::PLACEHOLDER, width)
             })
             .collect();
@@ -339,7 +339,7 @@ impl RadioApp<'_> {
             if Some(i) == current {
                 let center = Pos2::new(rect.left() + 8.0 + g.size().x / 2.0, y + g.size().y / 2.0);
                 glow(&p, center, g.size().x.max(80.0) * 0.6, accent(), 0.5);
-                // Barre d'accent à gauche de la ligne en cours.
+                // Accent bar on the left of the current line.
                 p.rect_filled(
                     Rect::from_min_size(Pos2::new(rect.left(), y + 2.0), Vec2::new(3.0, g.size().y - 4.0)),
                     CornerRadius::same(2),
@@ -348,7 +348,7 @@ impl RadioApp<'_> {
             }
             p.galley(pos, g.clone(), color);
             if Some(i) == current {
-                // Karaoké : la partie déjà chantée passe à la couleur d'accent, par-dessus.
+                // Karaoke: the part already sung takes the accent color, on top.
                 let sung = Lyrics::karaoke_chars(lines, i, position);
                 paint_karaoke(&p, pos, &g, sung, accent());
             }
@@ -374,7 +374,7 @@ impl RadioApp<'_> {
         self.apply_blind();
     }
 
-    /// Recopie l'écoute en cours du test dans les réglages (volume égal forcé).
+    /// Copies what the test is playing into the settings (match volume forced on).
     pub(super) fn apply_blind(&mut self) {
         let Some(test) = &self.blind else { return };
         let mut s = self.core.settings;
@@ -409,7 +409,7 @@ impl RadioApp<'_> {
             return;
         };
 
-        // Fin de la révélation : manche suivante (ou fin du test).
+        // End of the reveal: next round (or end of the test).
         if let Some((_, at)) = test.reveal
             && self.time - at > 1.6 {
                 let test = self.blind.as_mut().expect("blind test running");
@@ -451,7 +451,7 @@ impl RadioApp<'_> {
 
         let round = (test.picks.len() + usize::from(test.reveal.is_none())).min(BLIND_ROUNDS);
         note(ui, &format!("Round {round} of {BLIND_ROUNDS} · match volume on"));
-        // Points de progression.
+        // Progress dots.
         let (dots, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
         for k in 0..BLIND_ROUNDS {
             let c = dots.left_center() + Vec2::new(7.0 + k as f32 * 18.0, 0.0);
@@ -460,7 +460,7 @@ impl RadioApp<'_> {
         }
 
         if let Some((picked_radio, at)) = test.reveal {
-            // Révélation animée.
+            // Animated reveal.
             let t = ease_out_cubic((self.time - at) / 0.4);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
             let p = ui.painter();
@@ -525,7 +525,7 @@ impl RadioApp<'_> {
                 core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone())
             };
             egui::ComboBox::from_id_salt("input").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
-                // Apps de musique capturées directement (Windows), puis les entrées audio.
+                // Music apps captured directly (Windows), then the audio inputs.
                 for &(id, name) in &core.direct_choices {
                     let selected = core.direct && core.direct_app == id;
                     if ui.selectable_label(selected, format!("{name} (direct)")).clicked() && !selected {
@@ -726,8 +726,8 @@ impl RadioApp<'_> {
     }
 }
 
-/// Peint, par-dessus la ligne, les `sung` premiers caractères dans `color`,
-/// rangée par rangée (la ligne peut passer sur plusieurs rangées).
+/// Paints the first `sung` characters in `color` on top of the line, row by row
+/// (the line can wrap onto several rows).
 fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Galley>, sung: f32, color: Color32) {
     let mut remaining = sung;
     for row in &galley.rows {
@@ -740,7 +740,7 @@ fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Gal
         let x = if remaining >= n {
             row_rect.right()
         } else {
-            // Position dans la rangée, avec une interpolation à l'intérieur du glyphe.
+            // Position in the row, interpolated within the glyph.
             let k = remaining.floor() as usize;
             let g = &glyphs[k];
             row_rect.left() + g.pos.x + g.advance_width * remaining.fract()
@@ -751,7 +751,7 @@ fn paint_karaoke(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Gal
     }
 }
 
-/// Heure de 0 à 23, affichée « 23:00 ».
+/// Hour from 0 to 23, displayed as "23:00".
 fn hour_value(h: &mut u8) -> egui::DragValue<'_> {
     egui::DragValue::new(h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{:02}:00", v as u8))
 }

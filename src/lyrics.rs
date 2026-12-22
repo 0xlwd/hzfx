@@ -1,15 +1,15 @@
-//! Paroles via LRCLIB (base de paroles libre et publique, https://lrclib.net).
-//! Les paroles « synchronisées » ont un horodatage par ligne (format LRC).
+//! Lyrics from LRCLIB (free and public lyrics database, https://lrclib.net).
+//! "Synced" lyrics have a timestamp per line (LRC format).
 
 use std::process::Command;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct LyricLine {
-    /// Début de la ligne, en secondes.
+    /// Start of the line, in seconds.
     pub start: f32,
     pub text: String,
-    /// Horodatage mot par mot, quand le fichier en fournit (« <mm:ss.xx>mot ») :
-    /// (début du mot en secondes, position du mot en caractères dans `text`).
+    /// Word by word timestamps, when the file has them ("<mm:ss.xx>word"):
+    /// (start of the word in seconds, position of the word in characters in `text`).
     pub words: Vec<(f32, usize)>,
 }
 
@@ -20,7 +20,7 @@ pub enum Lyrics {
 }
 
 impl Lyrics {
-    /// Index de la ligne en cours à `t` secondes (paroles synchronisées).
+    /// Index of the current line at `t` seconds (synced lyrics).
     pub fn current_line(lines: &[LyricLine], t: f32) -> Option<usize> {
         match lines.partition_point(|l| l.start <= t) {
             0 => None,
@@ -28,9 +28,9 @@ impl Lyrics {
         }
     }
 
-    /// Avancement du karaoké dans la ligne `i` à `t` secondes, en caractères.
-    /// Avec des mots horodatés, on suit les mots ; sinon on répartit le texte
-    /// sur la durée de la ligne (jusqu'à la suivante, 8 s au plus).
+    /// Karaoke progress in line `i` at `t` seconds, in characters.
+    /// With timed words, it follows the words; otherwise the text is spread over the
+    /// length of the line (until the next one, 8 s at most).
     pub fn karaoke_chars(lines: &[LyricLine], i: usize, t: f32) -> f32 {
         let line = &lines[i];
         let len = line.text.chars().count() as f32;
@@ -39,7 +39,7 @@ impl Lyrics {
             let frac = ((t - line.start) / (end - line.start).max(0.1)).clamp(0.0, 1.0);
             return frac * len;
         }
-        // Mot en cours, puis interpolation jusqu'au début du suivant.
+        // Current word, then interpolation up to the start of the next one.
         let k = line.words.partition_point(|(w, _)| *w <= t);
         if k == 0 {
             return 0.0;
@@ -51,13 +51,13 @@ impl Lyrics {
     }
 }
 
-/// « mm:ss.xx » → secondes.
+/// "mm:ss.xx" → seconds.
 fn parse_time(tag: &str) -> Option<f32> {
     let (m, s) = tag.split_once(':')?;
     Some(m.trim().parse::<f32>().ok()? * 60.0 + s.trim().parse::<f32>().ok()?)
 }
 
-/// Retire les « <mm:ss.xx> » d'une ligne et note où commence chaque mot.
+/// Removes the "<mm:ss.xx>" marks of a line and notes where each word starts.
 fn parse_words(raw: &str) -> (String, Vec<(f32, usize)>) {
     let mut text = String::new();
     let mut words = Vec::new();
@@ -73,15 +73,15 @@ fn parse_words(raw: &str) -> (String, Vec<(f32, usize)>) {
         rest = &rest[open + close + 1..];
     }
     text.push_str(rest);
-    // Les espaces au début sont retirés : on décale les positions en conséquence.
+    // Leading spaces are removed: shift the positions accordingly.
     let lead = text.chars().take_while(|c| c.is_whitespace()).count();
     let trimmed = text.trim().to_string();
     let words = words.into_iter().map(|(t, c)| (t, c.saturating_sub(lead))).collect();
     (trimmed, words)
 }
 
-/// Lignes « [mm:ss.xx] texte » (mots éventuellement horodatés). Une ligne peut
-/// porter plusieurs horodatages.
+/// "[mm:ss.xx] text" lines (words may be timed too). A line can carry several
+/// timestamps.
 pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -110,7 +110,7 @@ fn curl(args: &[&str]) -> Option<Vec<u8>> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // pas de console
+        cmd.creation_flags(0x0800_0000); // no console
     }
     let out = cmd.output().ok()?;
     out.status.success().then_some(out.stdout)
@@ -125,7 +125,7 @@ fn search(track: &str, artist: &str) -> Vec<serde_json::Value> {
     serde_json::from_slice::<Vec<serde_json::Value>>(&body).unwrap_or_default()
 }
 
-/// « Titre - Remastered 2011 » ou « Titre (feat. X) » → « Titre ».
+/// "Title - Remastered 2011" or "Title (feat. X)" → "Title".
 fn simplify_title(title: &str) -> String {
     let cut = title.find(" - ").into_iter().chain(title.find(" (")).chain(title.find(" [")).min();
     cut.map_or(title, |i| &title[..i]).trim().to_string()
@@ -178,9 +178,9 @@ mod tests {
         let lines = parse_lrc("[00:10.00]<00:10.00>Un <00:11.00>deux <00:12.00>trois\n[00:14.00]suite");
         assert_eq!(lines[0].text, "Un deux trois");
         assert_eq!(lines[0].words, vec![(10.0, 0), (11.0, 3), (12.0, 8)]);
-        // À 11 s pile, le karaoké est au début de « deux ».
+        // At exactly 11 s, the karaoke is at the start of "deux".
         assert!((Lyrics::karaoke_chars(&lines, 0, 11.0) - 3.0).abs() < 0.01);
-        // Sans mots horodatés : réparti sur la durée (14 → 19 s pour la dernière ligne).
+        // Without timed words: spread over the length (14 → 19 s for the last line).
         assert!((Lyrics::karaoke_chars(&lines, 1, 16.5) - 2.5).abs() < 0.01);
     }
 

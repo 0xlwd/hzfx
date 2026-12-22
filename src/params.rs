@@ -1,15 +1,15 @@
-//! Réglages et mesures partagés entre l'UI et le thread audio, sans verrou.
+//! Settings and measurements shared between the UI and the audio thread, lock-free.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 pub use crate::dsp::character::{CrossfeedMode, Station};
 use std::sync::{Mutex, MutexGuard};
 
-/// Volume réglé dans l'app capturée (curseur de Spotify), de 0 à 1.
-/// Le traitement l'annule à l'entrée et le réapplique tout à la fin (voir
-/// `RadioChain::set_app_volume`) : l'auto volume voit le vrai niveau du morceau,
-/// et le curseur de Spotify reste un simple bouton de volume. 1 hors capture
-/// directe.
+/// Volume set in the captured app (Spotify's slider), from 0 to 1.
+/// The processing undoes it at the input and reapplies it at the very end (see
+/// `RadioChain::set_app_volume`): the auto volume sees the real level of the song,
+/// and Spotify's slider remains a plain volume control. 1 outside direct
+/// capture.
 static APP_VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -21,7 +21,7 @@ pub fn app_volume() -> f32 {
     f32::from_bits(APP_VOLUME.load(Ordering::Relaxed))
 }
 
-/// Un f32 atomique (stocké sous forme de bits dans un AtomicU32).
+/// An atomic f32 (stored as bits in an AtomicU32).
 pub struct AtomicF32(AtomicU32);
 
 impl AtomicF32 {
@@ -36,7 +36,7 @@ impl AtomicF32 {
     pub fn set(&self, v: f32) {
         self.0.store(v.to_bits(), Ordering::Relaxed);
     }
-    /// Lit la valeur et la remet à zéro (pour les crêtes accumulées).
+    /// Reads the value and resets it to zero (for accumulated peaks).
     #[inline]
     pub fn take(&self) -> f32 {
         f32::from_bits(self.0.swap(0, Ordering::Relaxed))
@@ -49,12 +49,12 @@ impl Default for AtomicF32 {
     }
 }
 
-/// Nombre de bandes de l'analyseur de spectre.
+/// Number of bands of the spectrum analyzer.
 pub const SPECTRUM_BANDS: usize = 32;
-/// Nombre maximal de filtres par banc (EQ ou correction casque).
+/// Maximum number of filters per bank (EQ or headphone correction).
 pub const MAX_FILTERS: usize = 128;
 
-// --- Bancs de filtres (EQ perso, correction casque) -------------------------------
+// --- Filter banks (custom EQ, headphone correction) --------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterKind {
@@ -73,7 +73,7 @@ pub struct EqBand {
     pub q: f32,
 }
 
-/// Une liste de filtres en série, avec un pré-ampli.
+/// A list of filters in series, with a preamp.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterSet {
     pub enabled: bool,
@@ -82,7 +82,7 @@ pub struct FilterSet {
 }
 
 impl FilterSet {
-    /// EQ perso par défaut : 6 bandes à plat.
+    /// Default custom EQ: 6 flat bands.
     pub fn default_user_eq() -> Self {
         let band = |kind, freq, q| EqBand { kind, freq, gain_db: 0.0, q };
         Self {
@@ -100,9 +100,9 @@ impl FilterSet {
     }
 }
 
-/// Banc de filtres partagé avec le thread audio. L'UI écrit sous verrou et
-/// incrémente la version ; le thread audio ne fait qu'un `try_lock` quand la
-/// version change, il n'attend donc jamais.
+/// Filter bank shared with the audio thread. The UI writes under a lock and bumps
+/// the version; the audio thread only does a `try_lock` when the version changes,
+/// so it never waits.
 pub struct SharedFilters {
     version: AtomicU32,
     data: Mutex<FilterSet>,
@@ -122,52 +122,52 @@ impl SharedFilters {
         self.version.load(Ordering::Acquire)
     }
 
-    /// Accès sans attente : None si l'UI est en train d'écrire.
+    /// Access without waiting: None if the UI is writing.
     pub fn try_read(&self) -> Option<MutexGuard<'_, FilterSet>> {
         self.data.try_lock().ok()
     }
 }
-/// Nombre de bandes du compresseur.
+/// Number of compressor bands.
 pub const COMP_BANDS: usize = 5;
 
-/// Valeurs des réglages, copiables (pour l'UI, les presets et la sauvegarde).
+/// Setting values, copyable (for the UI, the presets and saving).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub radio_on: bool,
     pub agc: bool,
-    /// Gain avant la compression, en dB.
+    /// Gain before the compression, in dB.
     pub drive_db: f32,
     pub bass_db: f32,
     pub treble_db: f32,
-    /// Quantité de compression multibande, de 0 à 1.
+    /// Amount of multiband compression, from 0 to 1.
     pub compression: f32,
-    /// Quantité d'écrêtage doux avant le limiteur, de 0 à 1.
+    /// Amount of soft clipping before the limiter, from 0 to 1.
     pub clip: f32,
-    /// Largeur stéréo : 1 = inchangée, 0 = mono.
+    /// Stereo width: 1 = unchanged, 0 = mono.
     pub width: f32,
-    /// Harmoniques ajoutées aux graves, de 0 à 1.
+    /// Harmonics added to the lows, from 0 to 1.
     pub bass_boost: f32,
-    /// Harmoniques ajoutées aux aigus (exciter), de 0 à 1.
+    /// Harmonics added to the highs (exciter), from 0 to 1.
     pub brilliance: f32,
-    /// Volume de sortie du son traité, en dB (pour comparer à volume égal).
+    /// Output volume of the processed sound, in dB (to compare at equal volume).
     pub out_db: f32,
-    /// Niveau visé par le volume auto, en LUFS.
+    /// Level the auto volume aims for, in LUFS.
     pub agc_target_lufs: f32,
-    /// Ramène automatiquement le son traité au volume de l'original.
+    /// Automatically brings the processed sound to the original's volume.
     pub match_loudness: bool,
-    /// Loudness : plus de graves et d'aigus quand le volume du système est bas.
+    /// Loudness: more lows and highs when the system volume is low.
     pub loudness: bool,
-    /// Type de station imité (FM, AM, vieux poste).
+    /// Kind of station to imitate (FM, AM, old radio).
     pub station: Station,
-    /// Crossfeed pour le casque.
+    /// Headphone crossfeed.
     pub crossfeed: CrossfeedMode,
-    /// Preset Night automatique la nuit, entre ces deux heures (0 à 23).
+    /// Automatic Night preset at night, between these two hours (0 to 23).
     pub night_auto: bool,
     pub night_start: u8,
     pub night_end: u8,
 }
 
-/// La « couleur » d'un réglage : tout ce qu'un preset change.
+/// The "color" of a setting: everything a preset changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tone {
     pub drive_db: f32,
@@ -193,7 +193,7 @@ impl Tone {
             && close(self.brilliance, o.brilliance)
     }
 
-    /// Valeurs séparées par des virgules (sauvegarde des presets perso).
+    /// Comma-separated values (to save custom presets).
     pub fn to_csv(&self) -> String {
         let v = [self.drive_db, self.bass_db, self.treble_db, self.compression, self.clip, self.width, self.bass_boost, self.brilliance];
         v.map(|x| x.to_string()).join(",")
@@ -211,7 +211,7 @@ pub struct Preset {
     pub tone: Tone,
 }
 
-/// Preset créé par l'utilisateur.
+/// Preset created by the user.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomPreset {
     pub name: String,
@@ -226,16 +226,16 @@ pub const PRESETS: [Preset; 4] = [
     Preset { name: "Soft", tone: tone(-2.0, 2.0, 1.5, 0.35, 0.15, 1.05, 0.1, 0.15) },
     Preset { name: "Pop FM", tone: tone(0.0, 4.0, 3.0, 0.6, 0.4, 1.15, 0.25, 0.35) },
     Preset { name: "Urban", tone: tone(3.0, 7.0, 3.5, 0.8, 0.65, 1.25, 0.55, 0.3) },
-    // Nuit : tout est ramené au même niveau, pour tout entendre à faible volume
-    // (dialogues compris) sans pics qui réveillent. Graves raisonnables, stéréo
-    // un peu resserrée pour un son plus « proche ».
+    // Night: everything is brought to the same level, to hear it all at low volume
+    // (dialogue included) without peaks that wake people up. Reasonable bass, and a
+    // slightly narrower stereo for a "closer" sound.
     Preset { name: "Night", tone: tone(4.0, 2.0, 2.5, 1.0, 0.35, 0.9, 0.35, 0.25) },
 ];
 
-/// Index du preset Night (utilisé par le mode nuit automatique).
+/// Index of the Night preset (used by the automatic night mode).
 pub const NIGHT_PRESET: usize = 3;
 
-/// Index du preset utilisé au premier lancement.
+/// Index of the preset used on the first launch.
 pub const DEFAULT_PRESET: usize = 1;
 
 impl Settings {
@@ -268,7 +268,7 @@ impl Settings {
         self.with_tone(p.tone)
     }
 
-    /// Index du preset intégré qui correspond aux réglages, s'il y en a un.
+    /// Index of the built-in preset that matches the settings, if any.
     pub fn matching_preset(&self) -> Option<usize> {
         PRESETS.iter().position(|p| p.tone.close_to(&self.tone()))
     }
@@ -301,7 +301,7 @@ impl Default for Settings {
     }
 }
 
-/// Réglages modifiés par l'UI, lus par le thread audio.
+/// Settings changed by the UI, read by the audio thread.
 pub struct Params {
     pub radio_on: AtomicBool,
     pub agc: AtomicBool,
@@ -319,11 +319,11 @@ pub struct Params {
     pub loudness: AtomicBool,
     pub station: AtomicU8,
     pub crossfeed: AtomicU8,
-    /// Volume du système (dB, 0 = maximum), lu en tâche de fond sur Windows.
+    /// System volume (dB, 0 = maximum), read in the background on Windows.
     pub system_volume_db: AtomicF32,
-    /// Volume moyen connu du morceau en cours (LUFS ; NaN = jamais écouté).
+    /// Known average loudness of the current song (LUFS; NaN = never played).
     track_lufs: AtomicF32,
-    /// Change à chaque nouveau morceau.
+    /// Changes with every new song.
     track_epoch: AtomicU32,
     pub user_eq: SharedFilters,
     pub headphone: SharedFilters,
@@ -377,13 +377,13 @@ impl Params {
         self.crossfeed.store(s.crossfeed.index(), Ordering::Relaxed);
     }
 
-    /// Nouveau morceau, avec son volume moyen s'il a déjà été écouté.
+    /// New song, with its average loudness if it has been played before.
     pub fn set_track(&self, lufs: Option<f32>) {
         self.track_lufs.set(lufs.unwrap_or(f32::NAN));
         self.track_epoch.fetch_add(1, Ordering::Release);
     }
 
-    /// (numéro du morceau, volume moyen connu).
+    /// (song number, known average loudness).
     pub fn track(&self) -> (u32, Option<f32>) {
         let epoch = self.track_epoch.load(Ordering::Acquire);
         (epoch, Some(self.track_lufs.get()).filter(|v| v.is_finite()))
@@ -404,28 +404,28 @@ impl Default for Params {
     }
 }
 
-/// Mesures écrites par le thread audio, lues par l'UI pour les vumètres.
+/// Measurements written by the audio thread, read by the UI for the meters.
 #[derive(Default)]
 pub struct Meters {
     pub out_peak_l: AtomicF32,
     pub out_peak_r: AtomicF32,
-    /// Réduction de gain (dB) : les 5 bandes puis le limiteur.
+    /// Gain reduction (dB): the 5 bands then the limiter.
     pub gr: [AtomicF32; COMP_BANDS + 1],
-    /// Gain actuel de l'AGC (dB, peut être négatif). Valeur instantanée, pas une crête.
+    /// Current AGC gain (dB, can be negative). Instant value, not a peak.
     pub agc_gain_db: AtomicF32,
-    /// Volume perçu de la sortie (LUFS, fenêtre de 3 s). Valeur instantanée.
+    /// Perceived loudness of the output (LUFS, 3 s window). Instant value.
     pub out_lufs: AtomicF32,
-    /// Correction appliquée par « volume égal » (dB). Valeur instantanée.
+    /// Correction applied by "match volume" (dB). Instant value.
     pub match_gain_db: AtomicF32,
-    /// Renfort des graves appliqué par la loudness (dB). Valeur instantanée.
+    /// Bass boost applied by the loudness (dB). Instant value.
     pub loudness_bass_db: AtomicF32,
-    /// Niveau crête de chaque bande de l'analyseur (linéaire).
+    /// Peak level of each analyzer band (linear).
     pub spectrum: [AtomicF32; SPECTRUM_BANDS],
-    /// Mesure du morceau en cours : son numéro (`Params::track`), son volume moyen
-    /// avant traitement (LUFS) et la durée mesurée (s).
+    /// Measurement of the current song: its number (`Params::track`), its average
+    /// loudness before processing (LUFS) and the length measured (s).
     pub track_epoch: AtomicU32,
     pub track_lufs: AtomicF32,
     pub track_secs: AtomicF32,
-    /// Nombre de trous dans le flux (sortie plus rapide que l'entrée).
+    /// Number of gaps in the stream (output faster than the input).
     pub underruns: AtomicU32,
 }

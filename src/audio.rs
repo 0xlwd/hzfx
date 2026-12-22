@@ -1,9 +1,9 @@
-//! Capture de l'entrée (le câble virtuel), traitement, puis lecture sur la sortie.
+//! Captures the input (the virtual cable), processes it, then plays it on the output.
 //!
-//! Le traitement et le rééchantillonnage se font dans le callback d'entrée. Un ring
-//! buffer sans verrou transmet ensuite l'audio au callback de sortie. Le niveau de
-//! remplissage de ce tampon pilote une micro-correction du ratio de
-//! rééchantillonnage, pour compenser la dérive entre les deux horloges.
+//! Processing and resampling happen in the input callback. A lock-free ring buffer
+//! then hands the audio to the output callback. The fill level of that buffer
+//! drives a tiny correction of the resampling ratio, to make up for the drift
+//! between the two clocks.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,11 +17,11 @@ use crate::dsp::resampler::Resampler;
 use crate::dsp::RadioChain;
 use crate::params::{Meters, Params};
 
-/// Latence visée dans le tampon entre entrée et sortie.
+/// Target latency in the buffer between input and output.
 const TARGET_LATENCY_MS: usize = 30;
-/// Au-delà, on jette l'excédent d'un coup (cas extrême : sortie bloquée).
+/// Beyond this, the excess is dropped at once (extreme case: stalled output).
 const MAX_LATENCY_MS: usize = 200;
-/// Taille du tampon de travail (en frames stéréo) dans les callbacks.
+/// Size of the work buffer (in stereo frames) in the callbacks.
 const SCRATCH_FRAMES: usize = 4096;
 
 pub struct DeviceEntry {
@@ -53,25 +53,25 @@ pub fn default_output_name() -> Option<String> {
     cpal::default_host().default_output_device().map(|d| device_name(&d))
 }
 
-/// D'où vient le son à traiter.
+/// Where the sound to process comes from.
 pub enum Input<'a> {
-    /// Un périphérique d'entrée (le câble virtuel).
+    /// An input device (the virtual cable).
     Device(&'a Device),
-    /// Capture directe d'une app de musique, sans câble (Windows).
+    /// Direct capture of a music app, without a cable (Windows).
     #[cfg(windows)]
     App(&'static crate::direct::MusicApp),
 }
 
-/// Lecture du tampon vers la sortie. Si le son manque (app qui se ferme, PC
-/// chargé), on s'arrête en douceur et on attend que le tampon se remplisse avant
-/// de repartir : une seule coupure courte, au lieu d'un clic à chaque bloc.
+/// Reads the buffer into the output. If sound runs short (app closing, busy PC),
+/// it fades out and waits for the buffer to fill before starting again: one short
+/// gap instead of a click on every block.
 struct OutputFeed {
-    /// On attend que le tampon se remplisse.
+    /// Waiting for the buffer to fill.
     filling: bool,
-    /// Volume de reprise (0 à 1), qui monte en quelques millisecondes.
+    /// Fade-in volume (0 to 1), rising within a few milliseconds.
     fade: f32,
     fade_step: f32,
-    /// Dernière frame jouée : elle s'éteint au lieu de s'arrêter net.
+    /// Last frame played: it fades out instead of stopping dead.
     last: [f32; 2],
     decay: f32,
 }
@@ -87,10 +87,10 @@ impl OutputFeed {
         }
     }
 
-    /// Remplit `buf` (stéréo entrelacé). Renvoie true si le son vient de manquer.
+    /// Fills `buf` (interleaved stereo). Returns true if sound has just run short.
     fn fill(&mut self, consumer: &mut impl Consumer<Item = f32>, buf: &mut [f32], target: usize) -> bool {
-        // Toujours un nombre pair : lire une moitié de frame inverserait la gauche
-        // et la droite pour toute la suite.
+        // Always an even count: reading half a frame would swap left and right
+        // from then on.
         let available = consumer.occupied_len() & !1;
         if self.filling && available >= target.max(buf.len()) {
             self.filling = false;
@@ -116,30 +116,30 @@ impl OutputFeed {
     }
 }
 
-/// Moteur audio en marche. Le son s'arrête quand on le drop.
+/// Running audio engine. The sound stops when it is dropped.
 pub struct Engine {
-    // Ordre de destruction : la capture s'arrête avant la sortie.
+    // Drop order: the capture stops before the output.
     _input: Option<Stream>,
     #[cfg(windows)]
     pub direct: Option<crate::direct::DirectCapture>,
     _output: Stream,
     pub in_rate: u32,
     pub out_rate: u32,
-    /// Passe à true si l'entrée s'arrête (câble débranché, app fermée).
+    /// Set to true if the input stops (cable unplugged, app closed).
     pub failed: Arc<AtomicBool>,
-    /// Passe à true si la sortie est débranchée ou change de format.
+    /// Set to true if the output is unplugged or changes format.
     pub output_failed: Arc<AtomicBool>,
 }
 
-/// Configuration f32 stéréo (ou plus) : celle par défaut si possible, sinon la
-/// première compatible à la même fréquence.
+/// Stereo (or more) f32 configuration: the default one if possible, else the first
+/// compatible one at the same rate.
 fn f32_config(
     default: Result<cpal::SupportedStreamConfig, cpal::Error>,
     mut all: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
     min_channels: u16,
     label: &str,
 ) -> Result<StreamConfig, String> {
-    let default = default.map_err(|e| format!("{label} : {e}"))?;
+    let default = default.map_err(|e| format!("{label}: {e}"))?;
     if default.sample_format() == SampleFormat::F32 && default.channels() >= min_channels {
         return Ok(default.config());
     }
@@ -182,7 +182,7 @@ pub fn start(
     let out_rate = out_config.sample_rate;
     let out_channels = out_config.channels as usize;
 
-    // Tailles en échantillons (2 par frame stéréo), à la fréquence de sortie.
+    // Sizes in samples (2 per stereo frame), at the output rate.
     let target = TARGET_LATENCY_MS * out_rate as usize / 1000 * 2;
     let max = MAX_LATENCY_MS * out_rate as usize / 1000 * 2;
     let (mut producer, mut consumer) = HeapRb::<f32>::new(max * 2).split();
@@ -190,11 +190,11 @@ pub fn start(
 
     let failed = Arc::new(AtomicBool::new(false));
 
-    // --- Entrée : stéréo → traitement → rééchantillonnage → ring buffer.
+    // --- Input: stereo → processing → resampling → ring buffer.
     let mut chain = RadioChain::new(in_rate);
     let mut resampler = Resampler::new(in_rate, out_rate);
     let mut scratch = vec![0f32; SCRATCH_FRAMES * 2];
-    // Erreur de remplissage lissée, pour ne pas réagir à la gigue des callbacks.
+    // Smoothed fill error, so callback jitter is ignored.
     let mut fill_error = 0.0f64;
     let in_meters = meters.clone();
     let mut on_input = move |data: &[f32]| {
@@ -208,15 +208,15 @@ pub fn start(
             chain.set_app_volume(crate::params::app_volume());
             chain.process_interleaved(buf, &params, &in_meters);
 
-            // Trop plein → on augmente un peu le pas (moins de frames produites),
-            // trop vide → on le diminue. ±0,5 % au maximum, inaudible.
+            // Too full → take slightly bigger steps (fewer frames produced),
+            // too empty → smaller ones. ±0.5% at most, inaudible.
             let err = (producer.occupied_len() as f64 - target as f64) / target as f64;
             fill_error += 0.02 * (err - fill_error);
             resampler.set_correction(fill_error * 0.002);
 
             resampler.process(buf, |l, r| {
-                // Tampon plein : la frame est perdue, mais toujours gauche et droite
-                // ensemble. Un seul envoi, pour que la sortie ne lise pas entre les deux.
+                // Full buffer: the frame is lost, but always left and right together.
+                // A single push, so the output can't read between the two.
                 if producer.vacant_len() >= 2 {
                     producer.push_slice(&[l, r]);
                 }
@@ -224,7 +224,7 @@ pub fn start(
         }
     };
 
-    // --- Sortie : ring buffer → canaux de sortie.
+    // --- Output: ring buffer → output channels.
     let mut out_scratch = vec![0f32; SCRATCH_FRAMES * 2];
     let out_meters = meters;
     let mut feed = OutputFeed::new(out_rate);
@@ -316,7 +316,7 @@ mod tests {
         let mut out = Vec::new();
         let mut gaps = 0;
         let mut phase = 0;
-        // Entrée : 480 frames par tour, sauf une panne de 5 tours, puis reprise.
+        // Input: 480 frames per round, except a 5-round outage, then it resumes.
         tx.push_iter(std::iter::repeat_n(0.0, target));
         for turn in 0..60 {
             if !(20..25).contains(&turn) {
@@ -331,19 +331,19 @@ mod tests {
             out.extend(buf);
         }
         assert_eq!(gaps, 1);
-        // Gauche et droite jamais échangées ni décalées.
+        // Left and right never swapped or shifted.
         assert!(out.chunks(2).all(|f| f[0] == -f[1]));
-        // Aucun saut : une sinusoïde à cette fréquence bouge de 0,015 au plus.
+        // No jump: a sine at this frequency moves by 0.015 at most.
         let left: Vec<f32> = out.iter().step_by(2).copied().collect();
         let jump = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-        assert!(jump < 0.03, "saut de {jump}");
+        assert!(jump < 0.03, "jump of {jump}");
     }
 
     #[test]
     fn an_odd_count_never_swaps_channels() {
         let (mut tx, mut rx) = HeapRb::<f32>::new(100).split();
         let mut feed = OutputFeed::new(48_000);
-        // La gauche de la 3e frame est arrivée, pas encore la droite.
+        // The left of the 3rd frame has arrived, but not the right yet.
         tx.push_slice(&[1.0, -1.0, 1.0, -1.0, 1.0]);
         let mut buf = [0.0; 8];
         feed.fill(&mut rx, &mut buf, 2);

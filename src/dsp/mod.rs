@@ -1,11 +1,10 @@
-//! Chaîne de traitement « radio FM » :
-//! passe-haut 30 Hz → EQ → AGC → drive → Basses+ / Brillance → compression 5 bandes
-//! → largeur stéréo (basses mono) → clipper suréchantillonné → limiteur avec
-//! anticipation → volume de sortie (et « volume égal ») → mélange avec l'original
-//! → correction casque.
+//! "FM radio" processing chain:
+//! 30 Hz high-pass → EQ → AGC → drive → Punch / Air → 5-band compression → stereo
+//! width (mono bass) → oversampled clipper → look-ahead limiter → output volume
+//! (and "match volume") → mix with the original → headphone correction.
 //!
-//! L'EQ perso se place juste après l'EQ fixe, avant le volume auto. La loudness
-//! se place juste avant le clipper, pour que le limiteur garde la marge.
+//! The custom EQ sits right after the fixed EQ, before the auto volume. Loudness
+//! sits right before the clipper, so the limiter keeps the headroom.
 
 pub mod biquad;
 pub mod character;
@@ -20,13 +19,13 @@ use filters::{FilterBank, LoudnessMeter, TrackMeter};
 use crate::params::{Meters, Params, COMP_BANDS, SPECTRUM_BANDS};
 use std::sync::atomic::Ordering;
 
-/// Fréquences de coupure entre les 5 bandes du compresseur.
+/// Crossover frequencies between the 5 compressor bands.
 const XOVERS: [f32; COMP_BANDS - 1] = [120.0, 400.0, 2_000.0, 6_000.0];
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
-/// Plafond du clipper et du limiteur.
+/// Ceiling of the clipper and the limiter.
 const CEILING_DB: f32 = -0.3;
 
-/// Filtre Linkwitz-Riley d'ordre 4 (deux Butterworth d'ordre 2 en série).
+/// 4th-order Linkwitz-Riley filter (two 2nd-order Butterworths in series).
 #[derive(Clone, Copy, Default)]
 struct Lr4 {
     a: Biquad,
@@ -46,17 +45,17 @@ impl Lr4 {
     }
 }
 
-/// Séparation en 5 bandes dont la somme est plate en amplitude.
+/// Splits into 5 bands whose sum has a flat amplitude.
 ///
-/// On découpe en cascade : bande 0 = passe-bas à f0, le reste continue vers f1, etc.
-/// Chaque bande passe ensuite par un passe-tout à chacune des coupures suivantes,
-/// pour rester en phase avec les bandes plus aiguës (un LR4 passe-bas + passe-haut
-/// équivaut à un passe-tout d'ordre 2 avec Q = 1/√2).
+/// The split is cascaded: band 0 = low-pass at f0, the rest moves on to f1, and so on.
+/// Each band then goes through an all-pass at every following crossover, to stay in
+/// phase with the higher bands (an LR4 low-pass + high-pass equals a 2nd-order
+/// all-pass with Q = 1/√2).
 #[derive(Clone, Copy)]
 struct Crossover {
     lp: [Lr4; COMP_BANDS - 1],
     hp: [Lr4; COMP_BANDS - 1],
-    /// ap[bande][k] : passe-tout à la coupure k (utilisé seulement pour k > bande).
+    /// ap[band][k]: all-pass at crossover k (only used for k > band).
     ap: [[Biquad; COMP_BANDS - 1]; COMP_BANDS - 1],
 }
 
@@ -86,7 +85,7 @@ impl Crossover {
     }
 }
 
-/// EQ par canal : passe-haut anti-rumble, plateau grave, creux bas-médiums, plateau aigu.
+/// EQ per channel: rumble high-pass, low shelf, low-mid dip, high shelf.
 #[derive(Clone, Copy)]
 struct ChannelEq {
     rumble: Biquad,
@@ -103,7 +102,7 @@ impl ChannelEq {
     }
 }
 
-/// Analyseur de spectre : un passe-bande par bande, espacées en log de 40 Hz à 16 kHz.
+/// Spectrum analyzer: one band-pass per band, log-spaced from 40 Hz to 16 kHz.
 struct Analyzer {
     bands: [Biquad; SPECTRUM_BANDS],
 }
@@ -120,8 +119,8 @@ impl Analyzer {
     }
 }
 
-/// Basses+ : fait entendre les graves sur un petit casque en ajoutant leurs
-/// harmoniques. Le cerveau « reconstruit » la fondamentale à partir d'elles.
+/// Punch: makes the bass audible on small headphones by adding its harmonics. The
+/// brain "rebuilds" the fundamental from them.
 struct BassEnhancer {
     low: Biquad,
     keep: [Biquad; 2],
@@ -131,7 +130,7 @@ impl BassEnhancer {
     fn new(sr: f32) -> Self {
         Self {
             low: Biquad::new(Coeffs::lowpass(sr, 120.0, BUTTERWORTH_Q)),
-            // On ne garde que les harmoniques créées : 180–600 Hz.
+            // Only keep the harmonics created: 180–600 Hz.
             keep: [
                 Biquad::new(Coeffs::highpass(sr, 180.0, BUTTERWORTH_Q)),
                 Biquad::new(Coeffs::lowpass(sr, 600.0, BUTTERWORTH_Q)),
@@ -139,7 +138,7 @@ impl BassEnhancer {
         }
     }
 
-    /// Renvoie les harmoniques à ajouter (mono).
+    /// Returns the harmonics to add (mono).
     #[inline]
     fn process(&mut self, mono: f32) -> f32 {
         let low = self.low.process(mono);
@@ -149,7 +148,7 @@ impl BassEnhancer {
     }
 }
 
-/// Brillance : « exciter » qui ajoute des harmoniques aux aigus pour plus d'air.
+/// Air: an exciter that adds harmonics to the highs, for more air.
 #[derive(Clone, Copy)]
 struct Exciter {
     high: Biquad,
@@ -171,7 +170,7 @@ impl Exciter {
     }
 }
 
-/// Passe-bas à un pôle (6 dB/octave).
+/// One-pole low-pass (6 dB/octave).
 #[derive(Clone, Copy)]
 struct OnePole {
     a: f32,
@@ -190,7 +189,7 @@ impl OnePole {
     }
 }
 
-/// Copie des réglages, pour ne recalculer les filtres que s'ils changent.
+/// Copy of the settings, so filters are only recomputed when they change.
 #[derive(Clone, Copy, PartialEq)]
 struct Snapshot {
     bass_db: f32,
@@ -199,8 +198,8 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    /// Avance vers `target` d'au plus `dt` secondes de glissement : un changement
-    /// de preset s'étale sur ~150 ms au lieu de sauter d'un coup (pas de clic).
+    /// Moves toward `target` by at most `dt` seconds of glide: a preset change is
+    /// spread over ~150 ms instead of jumping at once (no click).
     fn glide(self, target: Snapshot, dt: f32) -> Snapshot {
         Snapshot {
             bass_db: step_toward(self.bass_db, target.bass_db, 60.0 * dt),
@@ -214,8 +213,8 @@ fn step_toward(from: f32, to: f32, max_step: f32) -> f32 {
     from + (to - from).clamp(-max_step, max_step)
 }
 
-/// Réglages par bande : attaque / relâchement (ms) et décalage du seuil (dB).
-/// Graves lents (sinon ils déforment la forme d'onde), aigus rapides.
+/// Settings per band: attack / release (ms) and threshold offset (dB).
+/// Slow lows (or they distort the waveform), fast highs.
 const BAND_TIMING: [(f32, f32, f32); COMP_BANDS] = [
     (30.0, 300.0, 0.0),
     (20.0, 200.0, 0.0),
@@ -231,27 +230,27 @@ pub struct RadioChain {
     headphone: FilterBank,
     station: character::StationFilter,
     crossfeed: character::Crossfeed,
-    /// Volume de l'app capturée : annulé à l'entrée, réappliqué en sortie (lissé).
+    /// Volume of the captured app: undone at the input, reapplied at the output (smoothed).
     app_gain: f32,
     app_target: f32,
     app_coeff: f32,
-    /// Dernier filet : la correction casque, le crossfeed et le volume égal
-    /// passent après le limiteur et peuvent dépasser 0 dBFS.
+    /// Last safety net: the headphone correction, crossfeed and match volume come
+    /// after the limiter and can exceed 0 dBFS.
     safety: Limiter,
     track_meter: TrackMeter,
     track_epoch: u32,
     dry_meter: LoudnessMeter,
     wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
-    /// Loudness : passe-bas et passe-bas « aigu » à un pôle, par canal.
+    /// Loudness: one-pole low-pass and "treble" low-pass, per channel.
     loudness_lp: [OnePole; 2],
     loudness_hp: [OnePole; 2],
-    /// Gains ajoutés (linéaires, 0 = neutre), lissés à chaque échantillon.
+    /// Added gains (linear, 0 = neutral), smoothed on every sample.
     loudness_bass: f32,
     loudness_treble: f32,
     loudness_target: (f32, f32),
     loudness_coeff: f32,
-    /// Gain (linéaire) appliqué par « volume égal », lissé lentement.
+    /// Gain (linear) applied by "match volume", smoothed slowly.
     match_gain: f32,
     match_coeff: f32,
     agc: Agc,
@@ -259,16 +258,16 @@ pub struct RadioChain {
     comps: [Compressor; COMP_BANDS],
     bass_enhancer: BassEnhancer,
     exciter: [Exciter; 2],
-    /// Passe-haut sur le canal « side » : tout ce qui est sous 120 Hz devient mono.
+    /// High-pass on the "side" channel: everything below 120 Hz becomes mono.
     side_hp: Biquad,
     clippers: [OversampledClipper; 2],
     limiter: Limiter,
     analyzer: Analyzer,
     snapshot: Option<Snapshot>,
-    /// Mélange original → radio, lissé pour éviter les clics.
+    /// Original → radio mix, smoothed to avoid clicks.
     mix: f32,
     mix_coeff: f32,
-    // Réglages lissés pour éviter les « zips » quand on tourne un potard.
+    // Smoothed settings, to avoid zipper noise when turning a knob.
     drive: f32,
     width: f32,
     clip_gain: f32,
@@ -308,8 +307,8 @@ impl RadioChain {
             loudness_bass: 0.0,
             loudness_treble: 0.0,
             loudness_target: (0.0, 0.0),
-            // Constante de temps de 150 ms : le volume Windows n'est relu que
-            // toutes les 500 ms, un saut direct s'entendrait.
+            // 150 ms time constant: the Windows volume is only read every 500 ms, so
+            // a direct jump would be heard.
             loudness_coeff: (-1.0 / (0.15 * sr)).exp(),
             match_gain: 1.0,
             match_coeff: time_coeff(sr, 1_500.0),
@@ -335,13 +334,13 @@ impl RadioChain {
         }
     }
 
-    /// Volume réglé dans l'app capturée (0 à 1), déjà appliqué au son qu'on reçoit.
-    /// On l'annule à l'entrée, pour que l'auto volume et la compression voient le
-    /// vrai niveau du morceau, et on le réapplique à la sortie. C'est le même gain
-    /// des deux côtés : le son entendu suit le curseur tout de suite.
+    /// Volume set in the captured app (0 to 1), already applied to the sound we get.
+    /// It is undone at the input, so the auto volume and the compression see the real
+    /// level of the song, and reapplied at the output. It is the same gain on both
+    /// sides: the sound heard follows the slider right away.
     pub fn set_app_volume(&mut self, volume: f32) {
-        // Le curseur de Spotify n'est pas linéaire : à 15 ou 20 %, le volume réel
-        // est déjà sous 1 %. En dessous de 0,1 %, le son est quasi muet et le reste.
+        // Spotify's slider isn't linear: at 15 or 20%, the actual volume is already
+        // under 1%. Below 0.1%, the sound is almost silent and stays that way.
         self.app_target = volume.clamp(0.001, 1.0);
     }
 
@@ -351,20 +350,20 @@ impl RadioChain {
             ch.bass.set(Coeffs::low_shelf(sr, 110.0, s.bass_db));
             ch.treble.set(Coeffs::high_shelf(sr, 6_000.0, s.treble_db));
         }
-        // 0 % = transparent, 100 % = très écrasé façon FM commerciale.
+        // 0% = transparent, 100% = heavily squashed, like commercial FM.
         let amt = s.compression.clamp(0.0, 1.0);
         for (comp, (_, _, thr_offset)) in self.comps.iter_mut().zip(BAND_TIMING) {
             comp.threshold_db = -4.0 - 26.0 * amt + thr_offset;
             comp.ratio = 1.0 + 5.0 * amt;
-            // Gain de compensation partiel : le clipper et le limiteur font le reste.
+            // Partial makeup gain: the clipper and the limiter do the rest.
             comp.makeup_db = -comp.threshold_db * (1.0 - 1.0 / comp.ratio) * 0.6;
         }
         self.snapshot = Some(s);
     }
 
-    /// Loudness : à bas volume, l'oreille perd surtout les graves (et un peu les
-    /// aigus). On les remonte d'autant plus que le volume du système est bas :
-    /// rien au-dessus de −6 dB, jusqu'à +9 dB de graves et +4 dB d'aigus à −36 dB.
+    /// Loudness: at low volume, the ear mostly loses the lows (and some of the highs).
+    /// The lower the system volume, the more they are raised: nothing above −6 dB, up
+    /// to +9 dB of lows and +4 dB of highs at −36 dB.
     pub fn loudness_for(volume_db: f32) -> (f32, f32) {
         let amount = ((-volume_db - 6.0) / 30.0).clamp(0.0, 1.0);
         (9.0 * amount, 4.0 * amount)
@@ -379,15 +378,15 @@ impl RadioChain {
         self.loudness_target = (db_to_lin(bass_db) - 1.0, db_to_lin(treble_db) - 1.0);
     }
 
-    /// Traite un bloc stéréo entrelacé (L, R, L, R…) sur place.
-    /// N'alloue rien : appelable depuis le thread audio.
+    /// Processes an interleaved stereo block (L, R, L, R…) in place.
+    /// Allocates nothing: can be called from the audio thread.
     pub fn process_interleaved(&mut self, buf: &mut [f32], params: &Params, meters: &Meters) {
         let snap = Snapshot {
             bass_db: params.bass_db.get(),
             treble_db: params.treble_db.get(),
             compression: params.compression.get(),
         };
-        // Durée du bloc, pour que les glissements ne dépendent pas de sa taille.
+        // Length of the block, so glides don't depend on its size.
         let dt = (buf.len() / 2) as f32 / self.sr;
         match self.snapshot {
             None => self.apply_snapshot(snap),
@@ -398,14 +397,14 @@ impl RadioChain {
         let agc_on = params.agc.load(Ordering::Relaxed);
         let target_drive = db_to_lin(params.drive_db.get());
         let target_width = params.width.get();
-        // Le clipper reçoit jusqu'à +6 dB de plus à 100 %.
+        // The clipper gets up to +6 dB more at 100%.
         let target_clip = db_to_lin(6.0 * params.clip.get().clamp(0.0, 1.0));
         let target_out = db_to_lin(params.out_db.get());
         self.user_eq.sync(&params.user_eq);
         self.headphone.sync(&params.headphone);
-        // Cible du volume auto : LUFS → niveau moyen par canal (−3 dB + 0,691).
+        // Auto volume target: LUFS → average level per channel (−3 dB + 0.691).
         self.agc.target_db = params.agc_target_lufs.get() + Agc::LUFS_TO_LEVEL;
-        // Nouveau morceau : son volume s'il est connu, et une nouvelle mesure.
+        // New song: its loudness if known, and a new measurement.
         let (epoch, known) = params.track();
         if epoch != self.track_epoch {
             self.track_epoch = epoch;
@@ -413,7 +412,7 @@ impl RadioChain {
             self.track_meter.reset();
         }
         self.agc.track_offset(self.dry_meter.lufs(), dt);
-        // « Volume égal » : écart de volume perçu entre l'original et le traité.
+        // "Match volume": perceived loudness gap between the original and the processed sound.
         let (dry_lufs, wet_lufs) = (self.dry_meter.lufs(), self.wet_meter.lufs());
         let target_match = if params.match_loudness.load(Ordering::Relaxed) && dry_lufs > -60.0 && wet_lufs > -60.0 {
             db_to_lin((dry_lufs - wet_lufs).clamp(-24.0, 3.0))
@@ -434,9 +433,9 @@ impl RadioChain {
 
         for frame in buf.chunks_exact_mut(2) {
             self.app_gain = self.app_target + self.app_coeff * (self.app_gain - self.app_target);
-            // Quand le curseur (ou Windows) remonte le volume d'un coup, le son arrive
-            // plus fort quelques millisecondes avant qu'on le sache. Un morceau ne
-            // dépasse jamais 1 : au-delà, c'est ce décalage, pas de la musique.
+            // When the slider (or Windows) raises the volume at once, the sound arrives
+            // louder a few milliseconds before we know about it. A song never exceeds
+            // 1: beyond that, it is this delay, not music.
             let undo = |x: f32| (x / self.app_gain).clamp(-1.0, 1.0);
             let (dry_l, dry_r) = (undo(frame[0]), undo(frame[1]));
 
@@ -449,23 +448,23 @@ impl RadioChain {
             self.bass_boost = target_bass_boost + c * (self.bass_boost - target_bass_boost);
             self.brilliance = target_brilliance + c * (self.brilliance - target_brilliance);
 
-            // EQ fixe, EQ perso, AGC, drive
+            // Fixed EQ, custom EQ, AGC, drive
             let power = self.dry_meter.process(dry_l, dry_r);
             self.track_meter.add(power);
             let (l, r) = (self.eq[0].process(dry_l), self.eq[1].process(dry_r));
             let (l, r) = self.user_eq.process(l, r);
-            // Bande de la station (AM, vieux poste) avant le volume auto, qui
-            // remonte le niveau ensuite, comme dans un vrai émetteur.
+            // Station band (AM, old radio) before the auto volume, which then raises
+            // the level, like in a real transmitter.
             let (l, r) = self.station.process(l, r, station);
             let (l, r) = self.agc.process(l, r, agc_on);
             let (l, r) = (l * self.drive, r * self.drive);
 
-            // Basses+ (mono) et Brillance (par canal), avant la compression qui les tient.
+            // Punch (mono) and Air (per channel), before the compression that holds them.
             let harm = self.bass_enhancer.process((l + r) * 0.5) * 3.0 * self.bass_boost;
             let l = l + harm + self.exciter[0].process(l) * 1.2 * self.brilliance;
             let r = r + harm + self.exciter[1].process(r) * 1.2 * self.brilliance;
 
-            // Compression multibande, chaque bande stéréo liée
+            // Multiband compression, each band with linked stereo
             let bl = self.xover[0].split(l);
             let br = self.xover[1].split(r);
             let (mut l, mut r) = (0.0, 0.0);
@@ -476,14 +475,14 @@ impl RadioChain {
                 gr[i] = gr[i].max(comp.gain_reduction_db);
             }
 
-            // Largeur stéréo (mid/side), basses en mono
+            // Stereo width (mid/side), mono bass
             let mid = (l + r) * 0.5;
             let side = self.side_hp.process((l - r) * 0.5) * self.width;
             let (l, r) = (mid + side, mid - side);
 
-            // Loudness : x + g·passe-bas + g'·passe-haut, filtres à un pôle (pente
-            // douce, sans creux). Les filtres tournent toujours et seuls les gains
-            // bougent, donc l'activation ne peut pas cliquer.
+            // Loudness: x + g·low-pass + g'·high-pass, one-pole filters (gentle slope,
+            // no dip). The filters always run and only the gains move, so turning it on
+            // can't click.
             let lc = self.loudness_coeff;
             let (tb, tt) = self.loudness_target;
             self.loudness_bass = tb + lc * (self.loudness_bass - tb);
@@ -497,15 +496,15 @@ impl RadioChain {
             let (l, r) = self.limiter.process(l, r);
             gr[COMP_BANDS] = gr[COMP_BANDS].max(self.limiter.gain_reduction_db);
             let (l, r) = (l * self.out_gain, r * self.out_gain);
-            // Mesuré avant la compensation, sinon elle se corrigerait elle-même.
+            // Measured before the compensation, or it would correct itself.
             self.wet_meter.process(l, r);
             self.match_gain = target_match + self.match_coeff * (self.match_gain - target_match);
             let (l, r) = (l * self.match_gain, r * self.match_gain);
 
             let out_l = dry_l + self.mix * (l - dry_l);
             let out_r = dry_r + self.mix * (r - dry_r);
-            // Crossfeed et correction casque sur tout ce qui sort (original
-            // compris), puis sécurité.
+            // Crossfeed and headphone correction on everything that comes out (the
+            // original too), then the safety limiter.
             let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed);
             let (out_l, out_r) = self.headphone.process(out_l, out_r);
             let (out_l, out_r) = self.safety.process(out_l, out_r);
@@ -522,7 +521,7 @@ impl RadioChain {
             }
         }
 
-        // L'UI lit ces valeurs, les remet à zéro et gère la retombée des vumètres.
+        // The UI reads these values, resets them and handles the fall of the meters.
         meters.out_peak_l.set(meters.out_peak_l.get().max(peak[0]));
         meters.out_peak_r.set(meters.out_peak_r.get().max(peak[1]));
         for (m, v) in meters.gr.iter().zip(gr) {
@@ -568,7 +567,7 @@ mod tests {
             let input: Vec<f32> = sine(sr, freq, 0.5, n).into_iter().step_by(2).collect();
             let out: Vec<f32> = input.iter().map(|&s| x.split(s).iter().sum()).collect();
             let ratio = rms(&out[n / 2..]) / rms(&input[n / 2..]);
-            assert!((ratio - 1.0).abs() < 0.02, "{freq} Hz : gain {ratio}");
+            assert!((ratio - 1.0).abs() < 0.02, "{freq} Hz: gain {ratio}");
         }
     }
 
@@ -586,7 +585,7 @@ mod tests {
         assert!(buf.iter().all(|s| s.abs() <= ceiling + 1e-6));
     }
 
-    /// Pic de « dérivée seconde » : un clic ressort nettement sur une sinusoïde.
+    /// "Second derivative" peak: a click clearly stands out on a sine.
     fn roughness(buf: &[f32]) -> f32 {
         buf.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
     }
@@ -617,7 +616,7 @@ mod tests {
             }
             let switch = roughness(&out[100 * 480..110 * 480]);
             let settled = roughness(&out[150 * 480..160 * 480]);
-            assert!(switch < settled * 1.5, "loudness={loudness} : {switch} contre {settled}");
+            assert!(switch < settled * 1.5, "loudness={loudness}: {switch} vs {settled}");
         }
     }
 
@@ -658,7 +657,7 @@ mod tests {
         params.width.set(1.6);
         let meters = Meters::default();
         let mut chain = RadioChain::new(48_000);
-        // Basse à 50 Hz uniquement à gauche : à la sortie, gauche et droite se ressemblent.
+        // 50 Hz bass only on the left: at the output, left and right look alike.
         let mut buf: Vec<f32> = (0..48_000 * 2)
             .flat_map(|i| [0.3 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / 48_000.0).sin(), 0.0])
             .collect();
@@ -666,7 +665,7 @@ mod tests {
         let tail = &buf[buf.len() - 48_000..];
         let (l, r): (Vec<f32>, Vec<f32>) = tail.chunks(2).map(|f| (f[0], f[1])).unzip();
         let ratio = rms(&r) / rms(&l);
-        assert!(ratio > 0.8, "droite / gauche = {ratio}");
+        assert!(ratio > 0.8, "right / left = {ratio}");
     }
 
     #[test]
@@ -679,7 +678,7 @@ mod tests {
             let mut chain = RadioChain::new(48_000);
             let mut buf = sine(48_000.0, 60.0, 0.3, 48_000);
             chain.process_interleaved(&mut buf, &params, &meters);
-            // Énergie au-dessus de 150 Hz : uniquement des harmoniques.
+            // Energy above 150 Hz: harmonics only.
             let mut hp = Biquad::new(Coeffs::highpass(48_000.0, 150.0, BUTTERWORTH_Q));
             let mut hp2 = Biquad::new(Coeffs::highpass(48_000.0, 150.0, BUTTERWORTH_Q));
             let high: Vec<f32> = buf.chunks(2).map(|f| hp2.process(hp.process(f[0]))).collect();
@@ -701,14 +700,14 @@ mod tests {
         for block in buf.chunks_mut(960) {
             chain.process_interleaved(block, &params, &meters);
         }
-        // On compare le volume perçu (LUFS), ce que la compensation égalise.
+        // Compare the perceived loudness (LUFS), which the compensation evens out.
         let loudness = |b: &[f32]| {
             let mut m = LoudnessMeter::new(48_000.0);
             b.chunks(2).for_each(|f| { m.process(f[0], f[1]); });
             m.lufs()
         };
         let diff = loudness(&buf) - loudness(&input);
-        assert!(diff.abs() < 1.0, "écart {diff} LU");
+        assert!(diff.abs() < 1.0, "difference {diff} LU");
     }
 
     #[test]
@@ -761,7 +760,7 @@ mod tests {
             rms(&buf[48_000..])
         };
         let db = 20.0 * (run(-40.0) / run(0.0)).log10();
-        assert!(db > 6.0, "renfort à 60 Hz : {db} dB");
+        assert!(db > 6.0, "boost at 60 Hz: {db} dB");
     }
 
     #[test]
@@ -774,7 +773,7 @@ mod tests {
         let input = sine(48_000.0, 440.0, 0.3, 4_800);
         let mut buf = input.clone();
         chain.process_interleaved(&mut buf, &params, &meters);
-        // Identique, au retard du dernier limiteur près.
+        // Identical, apart from the delay of the last limiter.
         let late = chain.safety.latency() * 2;
         assert!(buf[late..].iter().zip(&input).all(|(a, b)| (a - b).abs() < 1e-6));
     }
@@ -784,7 +783,7 @@ mod tests {
         let params = Params::default();
         let meters = Meters::default();
         let mut chain = RadioChain::new(48_000);
-        // Le son reçu est déjà au volume `v` ; on renvoie le niveau de sortie.
+        // The sound received is already at volume `v`; returns the output level.
         let mut run = |v: f32, secs: f32| {
             chain.set_app_volume(v);
             let mut last = Vec::new();
@@ -797,17 +796,17 @@ mod tests {
         let (full, agc) = run(1.0, 30.0);
         let (soon, _) = run(0.2, 0.1);
         let (later, agc_low) = run(0.2, 10.0);
-        assert!((soon / full - 0.2).abs() < 0.02 && (later / full - 0.2).abs() < 0.02, "{} puis {}", soon / full, later / full);
-        assert!((agc - agc_low).abs() < 0.3, "auto volume : {agc} puis {agc_low}");
-        // Curseur très bas (Spotify vers 15 %) : pareil.
+        assert!((soon / full - 0.2).abs() < 0.02 && (later / full - 0.2).abs() < 0.02, "{} then {}", soon / full, later / full);
+        assert!((agc - agc_low).abs() < 0.3, "auto volume: {agc} then {agc_low}");
+        // Very low slider (Spotify around 15%): same.
         let (tiny, agc_tiny) = run(0.004, 10.0);
         assert!((tiny / full / 0.004 - 1.0).abs() < 0.05 && (agc - agc_tiny).abs() < 0.3, "{} et {agc_tiny} dB", tiny / full);
         let (back, _) = run(1.0, 0.1);
-        assert!((back / full - 1.0).abs() < 0.1, "remonté : {}", back / full);
+        assert!((back / full - 1.0).abs() < 0.1, "raised: {}", back / full);
     }
 
-    /// Ce qui s'est passé avec le processus de secours : Spotify remis à son volume
-    /// normal pendant que la capture compense encore ses −60 dB (×1000).
+    /// What happened with the helper process: Spotify back at its normal volume while
+    /// the capture still compensates for its −60 dB (×1000).
     #[test]
     fn a_huge_input_spike_stays_short_and_doesnt_upset_auto_volume() {
         let params = Params::default();
@@ -826,8 +825,8 @@ mod tests {
         let (_, before) = run(0.02, 3_000);
         let (peak, _) = run(20.0, 5);
         let (_, after) = run(0.02, 100);
-        assert!(peak <= 0.1 + 1e-4, "pic à {peak}");
-        assert!((before - after).abs() < 2.5, "auto volume : {before} puis {after} dB");
+        assert!(peak <= 0.1 + 1e-4, "peak at {peak}");
+        assert!((before - after).abs() < 2.5, "auto volume: {before} then {after} dB");
     }
 
     #[test]
@@ -848,7 +847,7 @@ mod tests {
         chain.process_interleaved(&mut buf, &params, &meters);
         let tail = &buf[96_000..];
         let flat = tail.chunks(2).filter(|f| f[0].abs() > 0.9999).count() as f32 / (tail.len() / 2) as f32;
-        assert!(tail.iter().all(|v| v.abs() <= 1.0) && flat < 0.02, "{:.1} % écrêtés", flat * 100.0);
+        assert!(tail.iter().all(|v| v.abs() <= 1.0) && flat < 0.02, "{:.1} % clipped", flat * 100.0);
     }
 
     #[test]
@@ -866,8 +865,8 @@ mod tests {
         let (_, loud, secs) = run(0.5);
         params.set_track(None);
         let (epoch, soft, _) = run(0.05);
-        assert!((secs - 10.0).abs() < 0.5 && epoch == 1, "{secs} s, morceau {epoch}");
-        assert!((loud - soft - 20.0).abs() < 0.2, "{loud} puis {soft}");
+        assert!((secs - 10.0).abs() < 0.5 && epoch == 1, "{secs} s, song {epoch}");
+        assert!((loud - soft - 20.0).abs() < 0.2, "{loud} then {soft}");
     }
 }
 
@@ -880,7 +879,7 @@ mod bench {
     #[ignore]
     fn bench_realtime() {
         let params = Params::default();
-        // Pire cas réaliste : correction casque avec GraphicEQ (≈ 73 filtres).
+        // Realistic worst case: headphone correction with a GraphicEQ (≈ 73 filters).
         let text = "Preamp: -6 dB\nGraphicEQ: 20 12; 40 16; 50 4; 100 0; 2000 6; 2800 -4; 3000 0; 10000 3; 11300 -2\n".to_string()
             + &"Filter: ON PK Fc 1000 Hz Gain 2 dB Q 2\n".repeat(10);
         params.headphone.set(crate::apo::import_text(&text).set);
@@ -893,7 +892,7 @@ mod bench {
             chain.process_interleaved(block, &params, &meters);
         }
         let used = start.elapsed().as_secs_f64();
-        println!("{seconds} s d'audio traitées en {used:.3} s → {:.1} % d'un cœur", used / seconds as f64 * 100.0);
+        println!("{seconds} s of audio processed in {used:.3} s → {:.1}% of a core", used / seconds as f64 * 100.0);
     }
 }
 

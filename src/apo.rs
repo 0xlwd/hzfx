@@ -1,12 +1,12 @@
-//! Import d'une configuration Equalizer APO (typiquement une correction de casque).
+//! Imports an Equalizer APO configuration (typically a headphone correction).
 //!
-//! Pris en charge : `Preamp`, `Filter` (PK, LS/LSC, HS/HSC, LP/LPQ, HP/HPQ, avec Q
-//! ou largeur en octaves), `GraphicEQ` et `Include`. Les lignes `Device`, `Channel`
-//! et `Stage` sont ignorées : tout s'applique aux deux canaux.
+//! Supported: `Preamp`, `Filter` (PK, LS/LSC, HS/HSC, LP/LPQ, HP/HPQ, with Q or a
+//! width in octaves), `GraphicEQ` and `Include`. `Device`, `Channel` and `Stage`
+//! lines are ignored: everything applies to both channels.
 //!
-//! Un `GraphicEQ` est une courbe libre ; on l'approche avec 61 filtres en cloche
-//! (un par sixième d'octave), dont les gains sont ajustés par moindres carrés sur
-//! toute la courbe, pas seulement aux centres des bandes.
+//! A `GraphicEQ` is a free curve. It is approximated with 63 bell filters (one per
+//! sixth of an octave), whose gains are fitted by least squares over the whole
+//! curve, not just at the band centers.
 
 use std::path::{Path, PathBuf};
 
@@ -15,11 +15,11 @@ use crate::params::{EqBand, FilterKind, FilterSet, MAX_FILTERS};
 
 pub struct ApoImport {
     pub set: FilterSet,
-    /// Lignes non reprises, à signaler à l'utilisateur.
+    /// Lines that were not imported, to report to the user.
     pub warnings: Vec<String>,
 }
 
-/// Emplacement par défaut de la config d'Equalizer APO.
+/// Default location of the Equalizer APO config.
 pub fn default_config_path() -> Option<PathBuf> {
     let base = std::env::var_os("ProgramFiles")?;
     let path = PathBuf::from(base).join("EqualizerAPO").join("config").join("config.txt");
@@ -43,20 +43,20 @@ pub fn import_text(text: &str) -> ApoImport {
 struct Accumulator {
     preamp_db: f32,
     bands: Vec<EqBand>,
-    /// Une courbe par ligne GraphicEQ : (fréquence, gain dB), triée.
+    /// One curve per GraphicEQ line: (frequency, gain in dB), sorted.
     graphic: Vec<Vec<(f32, f32)>>,
     warnings: Vec<String>,
 }
 
-/// Premier nombre d'une chaîne (« -5.7 dB » → -5.7).
+/// First number in a string ("-5.7 dB" → -5.7).
 fn first_number(s: &str) -> Option<f32> {
     s.split_whitespace().find_map(|t| t.replace(',', ".").parse().ok())
 }
 
-/// Valeur qui suit un mot-clé (« Fc 105 Hz » → 105), en tenant compte des kHz.
+/// Value that follows a keyword ("Fc 105 Hz" → 105), handling kHz.
 fn value_after(tokens: &[&str], key: &str) -> Option<f32> {
     let mut i = tokens.iter().position(|t| t.eq_ignore_ascii_case(key))?;
-    // « BW Oct 1 » : l'unité vient avant la valeur.
+    // "BW Oct 1": the unit comes before the value.
     if tokens.get(i + 1).is_some_and(|t| t.eq_ignore_ascii_case("Oct")) {
         i += 1;
     }
@@ -70,8 +70,8 @@ impl Accumulator {
         if depth > 8 {
             return Err("Too many nested Include lines.".into());
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
-        // APO écrit en UTF-8, parfois avec BOM ; on tolère le reste.
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // APO writes UTF-8, sometimes with a BOM; anything else is tolerated.
         let text = String::from_utf8_lossy(&bytes);
         let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         self.parse(text.trim_start_matches('\u{feff}'), &base, depth);
@@ -129,7 +129,7 @@ impl Accumulator {
         let gain_db = value_after(&tokens, "Gain").unwrap_or(0.0);
         let q = value_after(&tokens, "Q")
             .or_else(|| {
-                // Largeur en octaves → Q.
+                // Width in octaves → Q.
                 value_after(&tokens, "BW").map(|n| {
                     let p = 2f32.powf(n);
                     p.sqrt() / (p - 1.0)
@@ -173,22 +173,22 @@ impl Accumulator {
     }
 }
 
-/// Bandes de l'approximation : une cloche par sixième d'octave, de 12,6 Hz à
-/// 20 kHz. Les deux bandes sous 20 Hz tiennent le niveau du bas de la courbe.
+/// Bands of the approximation: one bell per sixth of an octave, from 12.6 Hz to
+/// 20 kHz. The two bands below 20 Hz hold the level at the low end of the curve.
 const GRAPHIC_BANDS_PER_OCTAVE: f32 = 6.0;
 const GRAPHIC_BANDS: usize = 63;
-/// Assez large pour que les cloches voisines se chevauchent sans creux entre elles.
+/// Wide enough for neighboring bells to overlap without dips between them.
 const GRAPHIC_Q: f32 = 3.0;
-/// Pénalité sur les zigzags de gain d'une bande à l'autre : garde des gains sages
-/// (et une courbe juste aussi à 44,1 kHz) pour une perte de précision minime.
+/// Penalty on gain zigzags from one band to the next: keeps the gains reasonable
+/// (and the curve accurate at 44.1 kHz too) for a tiny loss of precision.
 const GRAPHIC_SMOOTHNESS: f64 = 0.01;
 
 fn graphic_band_freq(i: usize) -> f32 {
     20.0 * 2f32.powf((i as f32 - 2.0) / GRAPHIC_BANDS_PER_OCTAVE)
 }
 
-/// Gain d'une courbe GraphicEQ à `f` : interpolation linéaire en échelle log,
-/// valeur des extrémités au-delà (comme Equalizer APO).
+/// Gain of a GraphicEQ curve at `f`: linear interpolation on a log scale, and the
+/// end values beyond both ends (like Equalizer APO).
 fn graphic_gain(points: &[(f32, f32)], f: f32) -> f32 {
     let Some(&(f0, g0)) = points.first() else { return 0.0 };
     if f <= f0 {
@@ -204,11 +204,11 @@ fn graphic_gain(points: &[(f32, f32)], f: f32) -> f32 {
     points.last().map_or(0.0, |p| p.1)
 }
 
-/// Approche la somme des courbes GraphicEQ par des cloches au sixième d'octave.
+/// Approximates the sum of the GraphicEQ curves with sixth-octave bells.
 ///
-/// Méthode de Gauss-Newton : à chaque tour, on linéarise la réponse (en dB) autour
-/// des gains actuels, puis on résout les moindres carrés sur 300 fréquences, avec
-/// une pénalité sur la dérivée seconde des gains.
+/// Gauss-Newton method: each round linearizes the response (in dB) around the
+/// current gains, then solves the least squares over 300 frequencies, with a
+/// penalty on the second derivative of the gains.
 pub fn fit_graphic(curves: &[Vec<(f32, f32)>], sr: f32) -> Vec<EqBand> {
     const GRID: usize = 300;
     let grid: Vec<f32> = (0..GRID).map(|i| 20.0 * 1000f32.powf(i as f32 / (GRID - 1) as f32)).collect();
@@ -224,7 +224,7 @@ pub fn fit_graphic(curves: &[Vec<(f32, f32)>], sr: f32) -> Vec<EqBand> {
     let shape = |b: &EqBand, gain: f32, f: f32| coeffs_for(&EqBand { gain_db: gain, ..*b }, sr).magnitude_db(sr, f) as f64;
 
     for _ in 0..15 {
-        // Jacobien : effet de chaque bande (par dB de gain) sur chaque fréquence.
+        // Jacobian: effect of each band (per dB of gain) on each frequency.
         let jac: Vec<Vec<f64>> = bands
             .iter()
             .map(|b| grid.iter().map(|&f| shape(b, b.gain_db + 0.5, f) - shape(b, b.gain_db - 0.5, f)).collect())
@@ -234,7 +234,7 @@ pub fn fit_graphic(curves: &[Vec<(f32, f32)>], sr: f32) -> Vec<EqBand> {
             .enumerate()
             .map(|(k, &f)| target[k] - bands.iter().map(|b| shape(b, b.gain_db, f)).sum::<f64>())
             .collect();
-        // Système normal : (JᵀJ + λDᵀD) g = Jᵀ(r + J g), avec D la dérivée seconde.
+        // Normal system: (JᵀJ + λDᵀD) g = Jᵀ(r + J g), with D the second derivative.
         let mut a = vec![vec![0.0f64; n + 1]; n];
         for i in 0..n {
             for j in i..n {
@@ -260,7 +260,7 @@ pub fn fit_graphic(curves: &[Vec<(f32, f32)>], sr: f32) -> Vec<EqBand> {
     bands
 }
 
-/// Élimination de Gauss avec pivot partiel sur une matrice augmentée [A | b].
+/// Gaussian elimination with partial pivoting on an augmented matrix [A | b].
 fn solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     let n = a.len();
     for col in 0..n {
@@ -307,11 +307,11 @@ Device: Headphones
         let import = import_text(SAMPLE);
         let set = &import.set;
         assert_eq!(set.preamp_db, -5.7);
-        // 4 filtres actifs reconnus + les cloches du GraphicEQ.
+        // 4 recognized active filters + the GraphicEQ bells.
         assert_eq!(set.bands.len(), 4 + GRAPHIC_BANDS);
         assert_eq!(set.bands[1].kind, FilterKind::LowShelf);
         assert_eq!(set.bands[2].freq, 10_000.0);
-        assert!((set.bands[3].q - 1.414).abs() < 0.01, "Q d'une octave : {}", set.bands[3].q);
+        assert!((set.bands[3].q - 1.414).abs() < 0.01, "Q of one octave: {}", set.bands[3].q);
         assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
     }
 
@@ -323,23 +323,23 @@ Device: Headphones
             preamp_db: 0.0,
             bands: fit_graphic(std::slice::from_ref(&curve), 48_000.0),
         };
-        // Toute la courbe, pas seulement les centres des bandes, et aussi à 44,1 kHz.
-        // Sous 30 Hz, le bord de la courbe reste à ~0,5 dB près : inaudible. À
-        // 44,1 kHz, l'ajustement (fait pour 48 kHz) dérive d'un demi-dB au-dessus
-        // de 12 kHz, ce qui reste négligeable.
+        // The whole curve, not just the band centers, and at 44.1 kHz too.
+        // Below 30 Hz, the edge of the curve stays within ~0.5 dB: inaudible. At
+        // 44.1 kHz, the fit (made for 48 kHz) drifts by half a dB above 12 kHz,
+        // which is still negligible.
         for (sr, top) in [(48_000.0, 15_000.0), (44_100.0, 12_000.0)] {
             for i in 0..200 {
                 let f = 30.0 * (top / 30.0f32).powf(i as f32 / 199.0);
                 let got = response_db(&set, sr, f);
                 let want = graphic_gain(&curve, f);
-                assert!((got - want).abs() < 0.4, "{sr} Hz, {f} Hz : {got} au lieu de {want}");
+                assert!((got - want).abs() < 0.4, "{sr} Hz, {f} Hz: {got} instead of {want}");
             }
         }
     }
 
     #[test]
     fn graphic_eq_fit_handles_sharp_curves() {
-        // Pics étroits comme dans les corrections de casque réelles.
+        // Narrow peaks, as in real headphone corrections.
         let curve = vec![(20.0, 12.0), (31.5, 11.0), (40.0, 16.5), (50.0, 4.0), (100.0, 0.0), (1_900.0, 6.3), (2_800.0, -4.2), (3_000.0, 0.5), (10_000.0, 3.0), (11_300.0, -2.0)];
         let set = FilterSet { enabled: true, preamp_db: 0.0, bands: fit_graphic(std::slice::from_ref(&curve), 48_000.0) };
         let (mut worst, mut sq) = (0f32, 0f32);
@@ -350,7 +350,7 @@ Device: Headphones
             sq += e * e;
         }
         let rms = (sq / 400.0).sqrt();
-        assert!(worst < 2.0 && rms < 0.35, "écart max {worst} dB, moyen {rms} dB");
+        assert!(worst < 2.0 && rms < 0.35, "max error {worst} dB, average {rms} dB");
         assert!(set.bands.iter().all(|b| b.gain_db.abs() < 20.0));
     }
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Construit « Radio FX.app » à partir du binaire release, puis le zip de la release.
+# Builds "HzFX.app" from the release binary, then the zip for the release.
 set -eu
 APP="target/Radio FX.app"
 rm -rf "$APP"
@@ -7,7 +7,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/radio-fx "$APP/Contents/MacOS/radio-fx"
 cp packaging/macos/Info.plist "$APP/Contents/Info.plist"
 
-# Icône : toutes les tailles attendues par macOS, depuis la version 1024 px.
+# Icon: every size macOS expects, made from the 1024 px version.
 ICONSET=target/AppIcon.iconset
 rm -rf "$ICONSET" && mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
@@ -17,6 +17,6 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
-# Signature « ad hoc » : obligatoire sur les Mac Apple Silicon, sans compte développeur.
+# Ad hoc signature: required on Apple Silicon Macs, no developer account needed.
 codesign --force --deep --sign - "$APP"
 ditto -c -k --keepParent "$APP" target/radio-fx-macos.zip

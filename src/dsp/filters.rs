@@ -1,12 +1,12 @@
-//! Bancs de filtres réglables (EQ perso, correction casque) et mesure de volume
-//! perçu (LUFS).
+//! Adjustable filter banks (custom EQ, headphone correction) and perceived loudness
+//! measurement (LUFS).
 
 use super::biquad::{Biquad, Coeffs};
 use super::dynamics::{db_to_lin, time_coeff};
 use crate::params::{EqBand, FilterKind, FilterSet, SharedFilters, MAX_FILTERS};
 
 pub fn coeffs_for(band: &EqBand, sr: f32) -> Coeffs {
-    // Une fréquence au-delà de Nyquist rendrait le filtre instable.
+    // A frequency above Nyquist would make the filter unstable.
     let freq = band.freq.clamp(10.0, sr * 0.49);
     let q = band.q.clamp(0.1, 20.0);
     match band.kind {
@@ -18,12 +18,12 @@ pub fn coeffs_for(band: &EqBand, sr: f32) -> Coeffs {
     }
 }
 
-/// Réponse totale (dB) d'un banc de filtres à une fréquence, pré-ampli compris.
+/// Total response (dB) of a filter bank at one frequency, preamp included.
 pub fn response_db(set: &FilterSet, sr: f32, freq: f32) -> f32 {
     set.preamp_db + set.bands.iter().map(|b| coeffs_for(b, sr).magnitude_db(sr, freq)).sum::<f32>()
 }
 
-/// Version audio d'un `FilterSet` : filtres stéréo, mis à jour sans allocation.
+/// Audio version of a `FilterSet`: stereo filters, updated without allocating.
 pub struct FilterBank {
     sr: f32,
     filters: Vec<[Biquad; 2]>,
@@ -36,7 +36,7 @@ impl FilterBank {
     pub fn new(sr: f32) -> Self {
         Self {
             sr,
-            // Capacité réservée d'avance : le thread audio n'allouera jamais.
+            // Capacity reserved upfront: the audio thread will never allocate.
             filters: Vec::with_capacity(MAX_FILTERS),
             preamp: 1.0,
             enabled: false,
@@ -44,7 +44,7 @@ impl FilterBank {
         }
     }
 
-    /// Relit les réglages s'ils ont changé (sans jamais attendre l'UI).
+    /// Reads the settings again if they changed (without ever waiting for the UI).
     pub fn sync(&mut self, shared: &SharedFilters) {
         let version = shared.version();
         if version == self.version {
@@ -55,7 +55,7 @@ impl FilterBank {
         self.preamp = db_to_lin(set.preamp_db);
         let bands = &set.bands[..set.bands.len().min(MAX_FILTERS)];
         if bands.len() == self.filters.len() {
-            // Même nombre de filtres : on garde leur état, pas de clic.
+            // Same number of filters: keep their state, no click.
             for (f, b) in self.filters.iter_mut().zip(bands) {
                 let c = coeffs_for(b, self.sr);
                 f[0].set(c);
@@ -85,7 +85,7 @@ impl FilterBank {
     }
 }
 
-/// Volume perçu « court terme » (fenêtre ~3 s), pondéré K comme la norme LUFS.
+/// "Short-term" perceived loudness (~3 s window), K-weighted like the LUFS standard.
 pub struct LoudnessMeter {
     weighting: [[Biquad; 2]; 2],
     mean_square: [f32; 2],
@@ -101,7 +101,7 @@ impl LoudnessMeter {
         Self { weighting: [k; 2], mean_square: [0.0; 2], coeff: time_coeff(sr, 3_000.0) }
     }
 
-    /// Renvoie la puissance pondérée de la frame (somme des deux canaux).
+    /// Returns the weighted power of the frame (sum of both channels).
     #[inline]
     pub fn process(&mut self, l: f32, r: f32) -> f32 {
         let mut power = 0.0;
@@ -114,13 +114,13 @@ impl LoudnessMeter {
         power
     }
 
-    /// Volume en LUFS (−0,691 + 10·log10 de la somme des canaux).
+    /// Loudness in LUFS (−0.691 + 10·log10 of the channel sum).
     pub fn lufs(&self) -> f32 {
         -0.691 + 10.0 * (self.mean_square[0] + self.mean_square[1]).max(1e-12).log10()
     }
 }
 
-/// Volume moyen d'un morceau depuis son début (LUFS), sans compter les silences.
+/// Average loudness of a song since its start (LUFS), silences left out.
 pub struct TrackMeter {
     block: f64,
     block_len: u32,
@@ -131,7 +131,7 @@ pub struct TrackMeter {
 
 impl TrackMeter {
     const BLOCK_S: f32 = 0.4;
-    /// Sous ce niveau, un bloc est un silence.
+    /// Below this level, a block is silence.
     const GATE_LUFS: f64 = -50.0;
 
     pub fn new(sr: f32) -> Self {
@@ -142,7 +142,7 @@ impl TrackMeter {
         *self = Self { block_len: self.block_len, block: 0.0, filled: 0, sum: 0.0, blocks: 0 };
     }
 
-    /// `power` : ce que renvoie `LoudnessMeter::process`.
+    /// `power`: what `LoudnessMeter::process` returns.
     #[inline]
     pub fn add(&mut self, power: f32) {
         self.block += power as f64;
@@ -158,7 +158,7 @@ impl TrackMeter {
         }
     }
 
-    /// (volume moyen en LUFS, secondes de musique mesurées).
+    /// (average loudness in LUFS, seconds of music measured).
     pub fn result(&self) -> (f32, f32) {
         let mean = self.sum / self.blocks.max(1) as f64;
         ((-0.691 + 10.0 * mean.max(1e-12).log10()) as f32, self.blocks as f32 * Self::BLOCK_S)
@@ -183,8 +183,8 @@ mod tests {
 
     #[test]
     fn sine_at_minus_20_dbfs_reads_about_minus_20_lufs() {
-        // Référence de la norme : sinus 1 kHz à −20 dBFS sur les 2 canaux ≈ −20 LUFS
-        // (+/- la pondération à 1 kHz, quasi nulle).
+        // Reference from the standard: 1 kHz sine at −20 dBFS on both channels ≈ −20 LUFS
+        // (+/- the weighting at 1 kHz, almost zero).
         let sr = 48_000.0;
         let mut m = LoudnessMeter::new(sr);
         let amp = db_to_lin(-20.0);

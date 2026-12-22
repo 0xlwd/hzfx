@@ -1,5 +1,5 @@
-//! Graphe de réponse en fréquence : grille, spectre en fond, courbes, et points
-//! d'égaliseur déplaçables à la souris.
+//! Frequency response graph: grid, spectrum in the background, curves, and equalizer
+//! points that can be dragged with the mouse.
 
 use super::*;
 use crate::dsp::filters::response_db;
@@ -7,12 +7,12 @@ use crate::params::{EqBand, FilterKind, FilterSet};
 
 const F_MIN: f32 = 20.0;
 const F_MAX: f32 = 20_000.0;
-/// Fréquence d'échantillonnage de référence pour tracer les courbes.
+/// Reference sample rate to draw the curves.
 const SR: f32 = 48_000.0;
 
 pub(super) struct Axes {
     pub rect: Rect,
-    /// Demi-amplitude verticale, en dB.
+    /// Half of the vertical range, in dB.
     pub range_db: f32,
 }
 
@@ -53,13 +53,13 @@ fn has_gain(k: FilterKind) -> bool {
     !matches!(k, FilterKind::LowPass | FilterKind::HighPass)
 }
 
-/// Fond, grille, spectre en direct et courbes de réponse.
+/// Background, grid, live spectrum and response curves.
 pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]>, curves: &[(&FilterSet, Color32)]) {
     let rect = axes.rect;
     p.rect_filled(rect.expand(6.0), CornerRadius::same(10), inset_fill());
     let clip = p.with_clip_rect(rect.expand(1.0));
 
-    // Grille : décades et lignes de gain.
+    // Grid: decades and gain lines.
     for f in [50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0] {
         let x = axes.x(f);
         clip.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, CARD));
@@ -81,7 +81,7 @@ pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]
         db += step;
     }
 
-    // Spectre en direct, en aplat dégradé sous une ligne.
+    // Live spectrum, as a gradient fill under a line.
     if let Some(levels) = spectrum {
         let n = levels.len();
         let (lo, hi) = (40f32, 16_000f32);
@@ -108,7 +108,7 @@ pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]
         clip.add(Shape::line(pts, Stroke::new(1.0, accent().gamma_multiply(0.35))));
     }
 
-    // Courbes de réponse : aplat vers 0 dB puis trait.
+    // Response curves: fill toward 0 dB, then the line.
     for (set, color) in curves {
         let steps = 160;
         let pts: Vec<Pos2> = (0..=steps)
@@ -134,8 +134,8 @@ pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]
     }
 }
 
-/// Graphe éditable : points déplaçables (fréquence, gain), molette pour le Q,
-/// double-clic pour remettre le gain à 0. Renvoie true si l'EQ a changé.
+/// Editable graph: draggable points (frequency, gain), wheel for the Q, double-click
+/// to reset the gain to 0. Returns true if the EQ changed.
 pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spectrum: &[f32], id: Id) -> bool {
     let axes = Axes { rect, range_db: 15.0 };
     let p = ui.painter().clone();
@@ -203,7 +203,7 @@ pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spect
     changed
 }
 
-/// Lignes de réglage précis sous le graphe : type, fréquence, gain, Q.
+/// Fine adjustment rows under the graph: type, frequency, gain, Q.
 pub(super) fn band_rows(ui: &mut egui::Ui, eq: &mut FilterSet) -> bool {
     let mut changed = false;
     let kinds = [FilterKind::Peak, FilterKind::LowShelf, FilterKind::HighShelf, FilterKind::LowPass, FilterKind::HighPass];

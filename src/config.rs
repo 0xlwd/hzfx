@@ -1,13 +1,13 @@
-//! Sauvegarde des réglages dans un petit fichier texte `clé = valeur`.
+//! Saves the settings in a small `key = value` text file.
 //!
-//! Windows : %APPDATA%\RadioFX\config.ini — ailleurs : ~/.config/radio-fx/config.ini.
+//! Windows: %APPDATA%\RadioFX\config.ini, elsewhere: ~/.config/radio-fx/config.ini.
 
 use std::fs;
 use std::path::PathBuf;
 
 use crate::params::{CrossfeedMode, CustomPreset, EqBand, FilterKind, FilterSet, Settings, Station, Tone};
 
-/// Réglages mémorisés pour une sortie audio (casque, enceintes…).
+/// Settings remembered for an audio output (headphones, speakers…).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputProfile {
     pub output: String,
@@ -15,7 +15,7 @@ pub struct OutputProfile {
     pub user_eq: FilterSet,
     pub headphone: FilterSet,
     pub headphone_source: Option<String>,
-    /// Le crossfeed n'a de sens qu'au casque : il suit la sortie.
+    /// Crossfeed only makes sense on headphones: it follows the output.
     pub crossfeed: CrossfeedMode,
 }
 
@@ -37,7 +37,7 @@ impl OutputProfile {
 
     fn from_value(value: &str) -> Option<Self> {
         let f: Vec<&str> = value.split('|').collect();
-        // Le 9e champ (crossfeed) n'existe pas dans les anciens fichiers.
+        // The 9th field (crossfeed) doesn't exist in older files.
         let (fields, crossfeed) = match f.len() {
             8 => (&f[..], CrossfeedMode::Off),
             9 => (&f[..8], CrossfeedMode::parse(f[8])),
@@ -70,27 +70,27 @@ pub struct Config {
     pub settings: Settings,
     pub input: Option<String>,
     pub output: Option<String>,
-    /// Index de la couleur d'accent choisie.
+    /// Index of the chosen accent color.
     pub accent: usize,
     pub user_eq: FilterSet,
     pub headphone: FilterSet,
-    /// Fichier d'où vient la correction casque (pour l'afficher).
+    /// File the headphone correction comes from (to display it).
     pub headphone_source: Option<String>,
     pub custom_presets: Vec<CustomPreset>,
-    /// Fond transparent flou (Windows).
+    /// Blurred transparent background (Windows).
     pub translucent: bool,
-    /// Suivre la sortie par défaut du système.
+    /// Follow the system default output.
     pub follow_default: bool,
-    /// Mémoriser des réglages différents pour chaque sortie.
+    /// Remember different settings for each output.
     pub per_output: bool,
     pub profiles: Vec<OutputProfile>,
-    /// Réglages à remettre à la fin de la nuit (preset Night automatique).
+    /// Settings to restore at the end of the night (automatic Night preset).
     pub night_restore: Option<Tone>,
-    /// Derniers réglages perso (preset « Custom »).
+    /// Last custom settings ("Custom" preset).
     pub custom_tone: Option<Tone>,
-    /// Capture directe d'une app de musique au lieu du câble virtuel.
+    /// Direct capture of a music app instead of the virtual cable.
     pub direct_capture: bool,
-    /// App capturée (identifiant, « spotify » par défaut).
+    /// Captured app (id, "spotify" by default).
     pub direct_app: String,
 }
 
@@ -127,7 +127,7 @@ fn kind_code(k: FilterKind) -> &'static str {
     }
 }
 
-/// Filtres au format « PK:1000:3:1;LS:80:0:0.71 ».
+/// Filters in the "PK:1000:3:1;LS:80:0:0.71" format.
 fn bands_to_string(bands: &[EqBand]) -> String {
     bands
         .iter()
@@ -158,15 +158,15 @@ fn path() -> Option<PathBuf> {
     Some(dir()?.join("config.ini"))
 }
 
-/// Écrit dans un fichier à côté puis le met en place d'un coup : une coupure en
-/// pleine écriture ne laisse jamais un fichier de réglages vide ou à moitié écrit.
+/// Writes to a file next to it, then swaps it in at once: a power cut while writing
+/// never leaves an empty or half-written settings file.
 pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path)
 }
 
-/// Dossier des réglages (et des journaux).
+/// Settings (and log) folder.
 pub fn dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("APPDATA")?;
@@ -195,7 +195,7 @@ impl Config {
         write_atomic(&p, &self.serialize()).map_err(|e| e.to_string())
     }
 
-    /// Lecture tolérante : une ligne illisible garde la valeur par défaut.
+    /// Tolerant reading: an unreadable line keeps the default value.
     pub fn parse(text: &str) -> Self {
         let mut c = Self::default();
         let s = &mut c.settings;
@@ -353,7 +353,7 @@ mod tests {
         c.direct_capture = true;
         c.direct_app = "deezer".into();
         assert_eq!(Config::parse(&c.serialize()), c);
-        // Les profils des anciennes versions (8 champs) restent lisibles.
+        // Profiles from older versions (8 fields) can still be read.
         let old = "profile = Casque|0,4,3,0.6,0.4,1.15,0.25,0.35|true||false|0||";
         assert_eq!(Config::parse(old).profiles.len(), 1);
     }

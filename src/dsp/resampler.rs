@@ -1,22 +1,21 @@
-//! Rééchantillonneur stéréo à ratio variable (sinus cardinal fenêtré).
+//! Stereo resampler with a variable ratio (windowed sinc).
 //!
-//! Sert à deux choses : convertir la fréquence de l'entrée vers celle de la sortie,
-//! et corriger en douceur la dérive entre les deux horloges en ajustant très
-//! légèrement le ratio (au lieu de jeter ou dupliquer des échantillons).
+//! It does two things: convert the input rate to the output rate, and gently correct
+//! the drift between the two clocks by adjusting the ratio very slightly (instead
+//! of dropping or duplicating samples).
 //!
-//! Cette correction fait glisser en permanence la position de lecture entre deux
-//! échantillons. Avec une interpolation cubique, les aigus baissaient de 2,5 dB à
-//! 15 kHz à mi-chemin, puis remontaient : ils ondulaient. Le sinus cardinal garde
-//! le même niveau à toutes les positions.
+//! This correction constantly slides the read position between two samples. With a
+//! cubic interpolation, highs dropped by 2.5 dB at 15 kHz halfway, then came back:
+//! they wobbled. The sinc keeps the same level at every position.
 
-/// Échantillons d'entrée utilisés pour chaque frame de sortie.
+/// Input samples used for each output frame.
 const TAPS: usize = 48;
-/// Positions calculées à l'avance entre deux échantillons (interpolées ensuite).
+/// Positions precomputed between two samples (interpolated afterwards).
 const PHASES: usize = 256;
-/// Fenêtre de Kaiser : environ 80 dB d'atténuation.
+/// Kaiser window: about 80 dB of attenuation.
 const KAISER_BETA: f64 = 8.0;
 
-/// Fonction de Bessel I0, pour la fenêtre de Kaiser.
+/// Bessel function I0, for the Kaiser window.
 fn bessel_i0(x: f64) -> f64 {
     let (mut sum, mut term) = (1.0, 1.0);
     for k in 1..40 {
@@ -26,8 +25,8 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-/// Coefficients pour chaque position, de 0 à 1 inclus (`PHASES + 1` lignes).
-/// `cutoff` : coupure en fraction de la fréquence d'entrée (0,5 = tout passe).
+/// Coefficients for each position, from 0 to 1 inclusive (`PHASES + 1` rows).
+/// `cutoff`: cutoff as a fraction of the input rate (0.5 = everything passes).
 fn sinc_table(cutoff: f64) -> Vec<[f32; TAPS]> {
     let half = TAPS as f64 / 2.0;
     (0..=PHASES)
@@ -35,7 +34,7 @@ fn sinc_table(cutoff: f64) -> Vec<[f32; TAPS]> {
             let t = p as f64 / PHASES as f64;
             let mut row = [0f64; TAPS];
             for (k, c) in row.iter_mut().enumerate() {
-                // Distance à la position lue, entre les échantillons du milieu.
+                // Distance to the read position, between the middle samples.
                 let x = k as f64 - (half - 1.0) - t;
                 let arg = std::f64::consts::TAU * cutoff * x;
                 let sinc = if x.abs() < 1e-9 { 1.0 } else { arg.sin() / arg };
@@ -43,7 +42,7 @@ fn sinc_table(cutoff: f64) -> Vec<[f32; TAPS]> {
                 let window = if w > 0.0 { bessel_i0(KAISER_BETA * w.sqrt()) / bessel_i0(KAISER_BETA) } else { 0.0 };
                 *c = sinc * window;
             }
-            // Gain exact de 1 pour un signal constant, à toutes les positions.
+            // Gain of exactly 1 for a constant signal, at every position.
             let sum: f64 = row.iter().sum();
             row.map(|c| (c / sum) as f32)
         })
@@ -52,21 +51,21 @@ fn sinc_table(cutoff: f64) -> Vec<[f32; TAPS]> {
 
 pub struct Resampler {
     table: Vec<[f32; TAPS]>,
-    /// Dernières frames d'entrée, écrites deux fois : on lit toujours `TAPS`
-    /// frames d'affilée, sans gérer le retour au début.
+    /// Last input frames, written twice: `TAPS` consecutive frames can always be
+    /// read, without handling the wrap-around.
     hist: Box<[[f32; 2]; TAPS * 2]>,
     write: usize,
-    /// Position entre les deux frames du milieu, en fraction de frame.
+    /// Position between the two middle frames, as a fraction of a frame.
     pos: f64,
-    /// Frames d'entrée consommées par frame de sortie (in_rate / out_rate).
+    /// Input frames consumed per output frame (in_rate / out_rate).
     base_step: f64,
-    /// Correction relative appliquée au pas (ex. 0.001 = +0,1 %).
+    /// Relative correction applied to the step (e.g. 0.001 = +0.1%).
     correction: f64,
 }
 
 impl Resampler {
     pub fn new(in_rate: u32, out_rate: u32) -> Self {
-        // Vers une fréquence plus basse, on coupe ce qu'elle ne peut pas contenir.
+        // Toward a lower rate, cut what it can't hold.
         let cutoff = 0.5 * (out_rate as f64 / in_rate as f64).min(1.0);
         Self {
             table: sinc_table(cutoff),
@@ -78,16 +77,16 @@ impl Resampler {
         }
     }
 
-    /// Retard ajouté, en frames d'entrée.
+    /// Added delay, in input frames.
     #[cfg(test)]
     const DELAY: usize = TAPS / 2;
 
-    /// Ajuste le ratio : positif = produit moins de frames (vide le tampon).
+    /// Adjusts the ratio: positive = produces fewer frames (empties the buffer).
     pub fn set_correction(&mut self, c: f64) {
         self.correction = c.clamp(-0.005, 0.005);
     }
 
-    /// Consomme des frames stéréo entrelacées et appelle `emit` pour chaque frame produite.
+    /// Consumes interleaved stereo frames and calls `emit` for each frame produced.
     #[inline]
     pub fn process(&mut self, input: &[f32], mut emit: impl FnMut(f32, f32)) {
         let step = self.base_step * (1.0 + self.correction);
@@ -96,7 +95,7 @@ impl Resampler {
             self.hist[self.write] = f;
             self.hist[self.write + TAPS] = f;
             self.write = (self.write + 1) % TAPS;
-            // De la plus ancienne à la plus récente.
+            // From the oldest to the most recent.
             let recent = &self.hist[self.write..self.write + TAPS];
             while self.pos < 1.0 {
                 let x = self.pos * PHASES as f64;
@@ -159,7 +158,7 @@ mod tests {
             .collect();
         let mut out = Vec::new();
         r.process(&input, |l, _| out.push(l));
-        // Compare avec le sinus idéal à 48 kHz (au retard du filtre près).
+        // Compare with the ideal 48 kHz sine (apart from the filter's delay).
         let delay = Resampler::DELAY as f32 / 44_100.0;
         let err = out[100..40_000]
             .iter()
@@ -169,10 +168,10 @@ mod tests {
                 (y - (2.0 * std::f32::consts::PI * f * t).sin()).abs()
             })
             .fold(0.0f32, f32::max);
-        assert!(err < 0.01, "erreur max {err}");
+        assert!(err < 0.01, "max error {err}");
     }
 
-    /// Niveau min et max (dB) d'un sinus à `freq`, par tranches de 5 ms.
+    /// Min and max level (dB) of a sine at `freq`, in 5 ms slices.
     fn level_range(freq: f64, in_rate: u32, out_rate: u32, correction: f64) -> (f32, f32) {
         let mut r = Resampler::new(in_rate, out_rate);
         r.set_correction(correction);
@@ -195,7 +194,7 @@ mod tests {
     fn treble_stays_steady_while_the_clock_is_corrected() {
         for freq in [1_000.0, 10_000.0, 15_000.0, 18_000.0, 20_000.0] {
             let (lo, hi) = level_range(freq, 48_000, 48_000, 0.0002);
-            assert!(lo > -0.1 && hi < 0.1, "{freq} Hz : de {lo} à {hi} dB");
+            assert!(lo > -0.1 && hi < 0.1, "{freq} Hz: from {lo} to {hi} dB");
         }
     }
 
@@ -203,10 +202,10 @@ mod tests {
     fn other_rates_keep_the_treble_and_reject_what_doesnt_fit() {
         for (a, b) in [(44_100, 48_000), (48_000, 44_100), (48_000, 96_000), (48_000, 192_000)] {
             let (lo, hi) = level_range(15_000.0, a, b, 0.0);
-            assert!(lo > -0.1 && hi < 0.1, "{a} → {b} : de {lo} à {hi} dB");
+            assert!(lo > -0.1 && hi < 0.1, "{a} → {b}: from {lo} to {hi} dB");
         }
-        // 30 kHz n'existe pas à 44,1 kHz : il ne doit pas se replier dans l'audible.
+        // 30 kHz doesn't exist at 44.1 kHz: it must not fold back into the audible range.
         let (_, hi) = level_range(30_000.0, 96_000, 44_100, 0.0);
-        assert!(hi < -70.0, "repliement à {hi} dB");
+        assert!(hi < -70.0, "aliasing at {hi} dB");
     }
 }
