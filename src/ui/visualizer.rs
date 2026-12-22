@@ -38,7 +38,9 @@ impl RadioApp<'_> {
                 let angle = a * side;
                 let dir = Vec2::new(angle.sin(), -angle.cos());
                 let len = 4.0 + max_len * level;
-                let color = mix(self.halo, accent(), 0.35).gamma_multiply(0.45 + 0.55 * level.min(1.0));
+                // A gradient shows its own colors; a plain accent blends into the cover's.
+                let along = mark_at(i as f32 / (n as f32 - 1.0));
+                let color = mix(self.halo, along, 0.35 + 0.5 * gradient_amount()).gamma_multiply(0.45 + 0.55 * level.min(1.0));
                 p.line_segment([center + dir * inner, center + dir * (inner + len)], Stroke::new(bar_w, color));
                 if self.peak_hold[i] > 0.05 {
                     let hold = inner + 4.0 + max_len * self.peak_hold[i] + 4.0;

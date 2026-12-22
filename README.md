@@ -114,7 +114,7 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - If a device is unplugged, HzFX **reconnects on its own** when it comes back.
 - The **current song** (title, artist, artwork) shows with previous / play / next buttons. This comes from the Windows media API, so there's no need for the Spotify API. The spectrum glow takes the artwork's color.
 - **Compact mode** (the button next to minimize) turns the window into a small always-on-top bar with the artwork, playback buttons, progress and spectrum. Double-click it to go back to the full window.
-- Pick the **accent color** in **Settings**.
+- Pick the **accent color** in **Settings**: ten plain colors and nine gradients, including **Frost** and **Chrome**.
 - **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click to switch between Original and Radio or quit.
 - Hovering the taskbar icon shows **previous / play / next** buttons under the window preview (Windows).
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray. If you rename or move the exe, open it once and Windows will find it again.

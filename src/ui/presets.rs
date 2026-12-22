@@ -83,7 +83,8 @@ impl RadioApp<'_> {
         let mid = rect.bottom() - 25.0;
         for (k, h) in heights.iter().enumerate() {
             let bar = Rect::from_center_size(Pos2::new(x + (k as f32 + 0.5) * step, mid), Vec2::new((step * 0.55).max(1.5), (32.0 * h).max(2.0)));
-            p.rect_filled(bar, CornerRadius::same(1), mix(MUTED.gamma_multiply(0.45 + 0.25 * hover), accent(), on).gamma_multiply(fade));
+            let color = mark_at(k as f32 / (BARS as f32 - 1.0));
+            p.rect_filled(bar, CornerRadius::same(1), mix(MUTED.gamma_multiply(0.45 + 0.25 * hover), color, on).gamma_multiply(fade));
         }
         response.clicked()
     }

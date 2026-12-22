@@ -42,53 +42,354 @@ const ON_ACCENT: Color32 = Color32::from_rgb(0x12, 0x14, 0x10);
 const WARM: Color32 = Color32::from_rgb(0xff, 0xa9, 0x3d);
 const HOT: Color32 = Color32::from_rgb(0xff, 0x55, 0x4a);
 
-/// Accent colors offered in the settings. Their index is saved: add new ones at the
-/// end, and place them in `ACCENT_ORDER`.
-pub const ACCENTS: [(&str, Color32); 10] = [
-    ("Lime", Color32::from_rgb(0xbf, 0xf2, 0x3a)),
-    ("Mint", Color32::from_rgb(0x3d, 0xf0, 0xb0)),
-    ("Sky", Color32::from_rgb(0x52, 0xb9, 0xff)),
-    ("Lavender", Color32::from_rgb(0xae, 0x93, 0xff)),
-    ("Coral", Color32::from_rgb(0xff, 0x7d, 0x5c)),
-    ("Pink", Color32::from_rgb(0xff, 0x6b, 0xb0)),
-    ("Blood red", Color32::from_rgb(0xc2, 0x0f, 0x1f)),
-    ("Gold", Color32::from_rgb(0xff, 0xcc, 0x3d)),
-    ("Cobalt", Color32::from_rgb(0x4d, 0x7a, 0xff)),
-    ("Silver", Color32::from_rgb(0xd3, 0xd9, 0xe2)),
-];
+/// Number of colors in a gradient, evenly spaced.
+const STOPS: usize = 7;
 
-/// Order in the settings: around the color wheel, then the neutral one.
-const ACCENT_ORDER: [usize; 10] = [6, 4, 7, 0, 1, 2, 8, 3, 5, 9];
-
-/// Displayed accent, animated toward the chosen one (stored as packed RGBA).
-static ACCENT_NOW: AtomicU32 = AtomicU32::new(0xbff23aff);
-
-fn accent() -> Color32 {
-    let v = ACCENT_NOW.load(Ordering::Relaxed);
-    Color32::from_rgb((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8)
+/// Material of the surfaces in the accent (buttons, bars, knob rings).
+#[derive(Clone, Copy, PartialEq)]
+enum Material {
+    Flat,
+    Metal,
+    Ice,
 }
 
-fn set_accent_now(c: Color32) {
-    let v = (c.r() as u32) << 24 | (c.g() as u32) << 16 | (c.b() as u32) << 8 | 0xff;
-    ACCENT_NOW.store(v, Ordering::Relaxed);
+/// Accent offered in the settings.
+#[derive(Clone, Copy)]
+struct Accent {
+    name: &'static str,
+    /// Text, lines and small marks.
+    main: Color32,
+    /// Surfaces, from left to right. All the same for a plain color.
+    stops: [Color32; STOPS],
+    material: Material,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+const fn plain(name: &'static str, color: u32) -> Accent {
+    Accent { name, main: rgb(color), stops: [rgb(color); STOPS], material: Material::Flat }
+}
+
+/// Gradient from `from` to `to`, going through `middle` halfway.
+const fn gradient(name: &'static str, from: u32, middle: u32, to: u32) -> Accent {
+    const HALF: usize = STOPS / 2;
+    let mut stops = [rgb(to); STOPS];
+    let mut i = 0;
+    while i < HALF {
+        stops[i] = blend(from, middle, i, HALF);
+        stops[HALF + i] = blend(middle, to, i, HALF);
+        i += 1;
+    }
+    Accent { name, main: rgb(to), stops, material: Material::Flat }
+}
+
+/// `a` to `b`, at `n` / `of`.
+const fn blend(a: u32, b: u32, n: usize, of: usize) -> Color32 {
+    let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
+    let mut c = [0u8; 4];
+    let mut k = 1;
+    while k < 4 {
+        c[k] = ((a[k] as usize * (of - n) + b[k] as usize * n + of / 2) / of) as u8;
+        k += 1;
+    }
+    Color32::from_rgb(c[1], c[2], c[3])
+}
+
+/// Their index is saved: add new ones at the end, and place them in `ACCENT_ROWS`.
+const ACCENTS: [Accent; 19] = [
+    plain("Lime", 0xbff23a),
+    plain("Mint", 0x3df0b0),
+    plain("Sky", 0x52b9ff),
+    plain("Lavender", 0xae93ff),
+    plain("Coral", 0xff7d5c),
+    plain("Pink", 0xff6bb0),
+    plain("Blood red", 0xc20f1f),
+    plain("Gold", 0xffcc3d),
+    plain("Cobalt", 0x4d7aff),
+    plain("Silver", 0xd3d9e2),
+    gradient("Sunset", 0xff4f8b, 0xff7f63, 0xffb03b),
+    gradient("Crimson", 0x7a0f4a, 0xa51436, 0xd01a22),
+    gradient("Neon", 0x33d6ff, 0x9999ea, 0xff5cd6),
+    gradient("Aurora", 0x9a7dff, 0x6bb6d7, 0x3df0b0),
+    gradient("Ocean", 0x4d7aff, 0x41adf2, 0x35e0e6),
+    gradient("Citrus", 0x5fe36a, 0xafdf57, 0xffdc45),
+    gradient("Ice", 0x3a86e0, 0x7fd6ff, 0xf0fcff),
+    // The stops are only its tones around a knob: see `metal_at` for the surfaces.
+    Accent {
+        name: "Chrome",
+        main: rgb(0xd9e3ee),
+        stops: [rgb(0x6f7b89), rgb(0xf4f9ff), rgb(0x7c8896), rgb(0xb9c6d4), rgb(0xffffff), rgb(0x74808e), rgb(0xd9e3ee)],
+        material: Material::Metal,
+    },
+    // Deep water under the ice: see `ice_at`.
+    Accent { main: rgb(0x7cc8f2), material: Material::Ice, ..gradient("Frost", 0x081f47, 0x0b3466, 0x0f4a80) },
+];
+
+/// Order in the settings. Colors: around the color wheel, then the neutral one.
+const ACCENT_ROWS: [(&str, &[usize]); 2] = [("Colors", &[6, 4, 7, 0, 1, 2, 8, 3, 5, 9]), ("Gradients", &[11, 10, 15, 14, 18, 16, 13, 12, 17])];
+
+fn chosen_accent(index: usize) -> Accent {
+    ACCENTS[index % ACCENTS.len()]
+}
+
+/// Displayed accent, animated toward the chosen one (each stop stored as packed RGBA).
+static ACCENT_NOW: [AtomicU32; STOPS] = [const { AtomicU32::new(0xbff23aff) }; STOPS];
+static MAIN_NOW: AtomicU32 = AtomicU32::new(0xbff23aff);
+
+fn unpack(v: &AtomicU32) -> Color32 {
+    rgb(v.load(Ordering::Relaxed) >> 8)
+}
+
+fn accent_stop(i: usize) -> Color32 {
+    unpack(&ACCENT_NOW[i])
+}
+
+/// Main color of the accent.
+fn accent() -> Color32 {
+    unpack(&MAIN_NOW)
+}
+
+/// Color of the gradient at `t` (0 = start, 1 = end). Always the accent for a plain color.
+fn accent_at(t: f32) -> Color32 {
+    at_stop(t, accent_stop)
+}
+
+fn at_stop(t: f32, stop: impl Fn(usize) -> Color32) -> Color32 {
+    let x = t.clamp(0.0, 1.0) * (STOPS - 1) as f32;
+    let i = (x as usize).min(STOPS - 2);
+    mix(stop(i), stop(i + 1), x - i as f32)
+}
+
+/// Moves the displayed accent toward `target`: `step` goes from 0 (stay) to 1 (jump).
+fn approach_accent(target: &Accent, step: f32) {
+    let color = |v: &AtomicU32, to: Color32| {
+        let c = mix(unpack(v), to, step);
+        v.store(u32::from_be_bytes([c.r(), c.g(), c.b(), 0xff]), Ordering::Relaxed);
+    };
+    color(&MAIN_NOW, target.main);
+    for (now, to) in ACCENT_NOW.iter().zip(target.stops) {
+        color(now, to);
+    }
+    for (now, material) in [(&METAL_NOW, Material::Metal), (&ICE_NOW, Material::Ice)] {
+        let to = (target.material == material) as u8 as f32;
+        let shown = lerp(f32::from_bits(now.load(Ordering::Relaxed)), to, step);
+        now.store(if (shown - to).abs() < 0.01 { to } else { shown }.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// 0 for a plain color, 1 for a gradient, in between while switching.
+fn gradient_amount() -> f32 {
+    let end = accent_stop(STOPS - 1);
+    let gap = |c: Color32| c.r().abs_diff(end.r()).max(c.g().abs_diff(end.g())).max(c.b().abs_diff(end.b()));
+    let widest = (0..STOPS).map(|i| gap(accent_stop(i))).max().unwrap_or(0);
+    ((widest as f32 - 6.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Color at `t` for small marks (logo, waveforms): brighter than the surfaces with Frost,
+/// which would be lost on the background.
+fn mark_at(t: f32) -> Color32 {
+    mix(accent_at(t), accent(), 0.65 * Relief::now().ice)
 }
 
 /// Text and icons on top of the accent: dark on bright colors, light on deep ones.
 fn on_accent() -> Color32 {
-    ink_on(accent())
+    ink_on(accent_at(0.5))
 }
 
 fn ink_on(background: Color32) -> Color32 {
-    let [r, g, b, _] = egui::Rgba::from(background).to_array();
     // Relative luminance at which dark and light text have the same contrast.
-    if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 { ON_ACCENT } else { TEXT }
+    if luminance(background) > 0.18 { ON_ACCENT } else { TEXT }
 }
 
-/// Dark version of the accent (bottom of the gradients).
-fn accent_deep() -> Color32 {
-    let c = accent();
+fn luminance(c: Color32) -> f32 {
+    let [r, g, b, _] = egui::Rgba::from(c).to_array();
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Dark version of a color (bottom of the spectrum bars).
+fn deep(c: Color32) -> Color32 {
     let d = |v: u8| (v as f32 * 0.34) as u8;
     Color32::from_rgb(d(c.r()), d(c.g()), d(c.b()))
+}
+
+/// How much the surfaces look like metal or ice: 0 or 1, in between while switching
+/// (f32 bits).
+static METAL_NOW: AtomicU32 = AtomicU32::new(0);
+static ICE_NOW: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy)]
+struct Relief {
+    metal: f32,
+    ice: f32,
+}
+
+impl Relief {
+    fn now() -> Self {
+        let read = |v: &AtomicU32| f32::from_bits(v.load(Ordering::Relaxed));
+        Self { metal: read(&METAL_NOW), ice: read(&ICE_NOW) }
+    }
+
+    fn of(material: Material) -> Self {
+        Self { metal: (material == Material::Metal) as u8 as f32, ice: (material == Material::Ice) as u8 as f32 }
+    }
+
+    fn is_flat(self) -> bool {
+        self.metal <= 0.0 && self.ice <= 0.0
+    }
+
+    /// Replaces the flat color with the one of the materials.
+    fn apply(self, flat: Color32, metal: impl Fn() -> Color32, ice: impl Fn() -> Color32) -> Color32 {
+        let c = if self.metal > 0.0 { mix(flat, metal(), self.metal) } else { flat };
+        if self.ice > 0.0 { mix(c, ice(), self.ice) } else { c }
+    }
+}
+
+/// Heights at which a surface with relief changes color.
+const RELIEF_ROWS: [f32; 15] = [0.0, 0.03, 0.06, 0.1, 0.14, 0.19, 0.24, 0.3, 0.36, 0.5, 0.70, 0.76, 0.81, 0.86, 1.0];
+
+/// Polished metal from top to bottom: the sky, a sharp dark horizon, then the ground,
+/// warmer. The horizon is low, so it stays under the labels.
+const METAL: [(f32, Color32); 7] = [
+    (0.0, rgb(0xffffff)),
+    (0.14, rgb(0xeff6ff)),
+    (0.5, rgb(0xbccfe3)),
+    (0.70, rgb(0x97acc3)),
+    (0.76, rgb(0x343b46)),
+    (0.86, rgb(0x827c78)),
+    (1.0, rgb(0xf3ede3)),
+];
+
+/// Light on a round metal bar, from left to right: added (> 0) or removed (< 0).
+const TUBE: [(f32, f32); 7] = [(0.0, -0.9), (0.14, -0.45), (0.3, 0.95), (0.44, -0.05), (0.74, -0.8), (0.9, -0.35), (1.0, -0.85)];
+
+/// Frost on the surface of the ice.
+const FROST: Color32 = rgb(0xe2f8ff);
+/// Blue ice, lit from above.
+const BLUE_ICE: Color32 = rgb(0x2b9cee);
+/// Water far below.
+const ABYSS: Color32 = rgb(0x030a1a);
+
+/// Position in a list of stops: (index of the next stop, progress toward it).
+fn locate(count: usize, at: impl Fn(usize) -> f32, v: f32) -> (usize, f32) {
+    let next = (1..count).find(|&i| at(i) >= v).unwrap_or(count - 1);
+    (next, ((v - at(next - 1)) / (at(next) - at(next - 1))).clamp(0.0, 1.0))
+}
+
+fn metal_profile(v: f32) -> Color32 {
+    let (i, t) = locate(METAL.len(), |i| METAL[i].0, v);
+    mix(METAL[i - 1].1, METAL[i].1, t)
+}
+
+/// Metal at (`t`, `v`), from left to right and top to bottom: a slanted streak of light
+/// crosses the profile.
+fn metal_at(t: f32, v: f32) -> Color32 {
+    let streak = |at: f32, width: f32| (-((t + 0.12 * v - at) / width).powi(2)).exp();
+    mix(metal_profile(v), Color32::WHITE, 0.75 * streak(0.27, 0.05) + 0.4 * streak(0.8, 0.08))
+}
+
+/// Ice at height `v` over `water`: blue ice melting into deep water. No frost here: on
+/// something as small as a button, a white rim looks like a drawing error.
+fn ice_at(water: Color32, v: f32) -> Color32 {
+    let ice = mix(water, BLUE_ICE, 0.62 * (1.0 - v).powf(1.4));
+    mix(ice, ABYSS, 0.6 * v.powf(1.6))
+}
+
+/// Color of a knob arc along its length: from a dark version of a plain color to the
+/// color itself, or the whole gradient. Reflections of a metal stay in place on the dial:
+/// squeezed into a short arc, they would look like dashes. `dial` is the part of the dial
+/// covered by the arc.
+fn accent_arc(t: f32, dial: (f32, f32)) -> Color32 {
+    let relief = Relief::now();
+    let along = lerp(t, lerp(dial.0, dial.1, t), relief.metal);
+    let color = mix(mix(deep(accent()), accent(), t), accent_at(along), gradient_amount());
+    // Like a spectrum bar: frozen at the tip, where the value is.
+    mix(color, frozen_at(accent_at(t), 0.5, 0.85 * (1.0 - t)), relief.ice)
+}
+
+/// Rounded rectangle in the accent. A gradient is spread over the width of `span`, which
+/// can be wider than `rect` (a bar being filled). `tint` adjusts each color (fade, hover).
+fn accent_fill(p: &egui::Painter, rect: Rect, radius: f32, span: Rect, tint: impl Fn(Color32) -> Color32) {
+    if gradient_amount() <= 0.0 {
+        p.rect_filled(rect, CornerRadius::same(radius as u8), tint(accent()));
+    } else {
+        let relief = Relief::now();
+        gradient_fill(p, rect, radius, span, relief, |t, v| tint(relief.apply(accent_at(t), || metal_at(t, v), || ice_at(accent_at(t), v))));
+    }
+}
+
+/// Rounded rectangle filled with a gradient: `color` gets the position over the width of
+/// `span`, then over the height of `rect` (used by the relief only), both from 0 to 1.
+fn gradient_fill(p: &egui::Painter, rect: Rect, radius: f32, span: Rect, relief: Relief, color: impl Fn(f32, f32) -> Color32) {
+    const CORNER: usize = 10;
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    // Top edge from left to right, as (position, direction outward). The bottom edge is
+    // its mirror, so the inside is a series of vertical strips. Each stop of the gradient
+    // gets its own strip limit: colors are only interpolated in between.
+    let mut top: Vec<(Pos2, Vec2)> = Vec::with_capacity(2 * CORNER + 2 + 48);
+    let corner = |top: &mut Vec<(Pos2, Vec2)>, x: f32, from: f32| {
+        for k in 0..=CORNER {
+            let a = from + 0.5 * PI * k as f32 / CORNER as f32;
+            let dir = Vec2::new(-a.cos(), -a.sin());
+            top.push((Pos2::new(x, rect.top() + radius) + dir * radius, dir));
+        }
+    };
+    corner(&mut top, rect.left() + radius, 0.0);
+    // The metal has finer details.
+    let strips = if relief.metal > 0.0 { 48 } else { STOPS - 1 };
+    for i in 1..strips {
+        let x = span.left() + span.width() * i as f32 / strips as f32;
+        if x > rect.left() + radius && x < rect.right() - radius {
+            top.push((Pos2::new(x, rect.top()), Vec2::new(0.0, -1.0)));
+        }
+    }
+    corner(&mut top, rect.right() - radius, 0.5 * PI);
+
+    let color = |q: Pos2| {
+        let t = (q.x - span.left()) / span.width().max(1.0);
+        color(t.clamp(0.0, 1.0), ((q.y - rect.top()) / rect.height()).clamp(0.0, 1.0))
+    };
+    // Outlines half a pixel inside and outside the edge: egui doesn't antialias meshes.
+    let feather = 0.5 / p.pixels_per_point();
+    let flip = |q: Pos2| Pos2::new(q.x, rect.top() + rect.bottom() - q.y);
+    let mut mesh = egui::Mesh::default();
+    let mut strip = |a: &[Pos2], b: &[Pos2], a_color: &[Color32], b_color: &[Color32]| {
+        let start = mesh.vertices.len() as u32;
+        for k in 0..a.len() {
+            mesh.colored_vertex(a[k], a_color[k]);
+            mesh.colored_vertex(b[k], b_color[k]);
+        }
+        for k in 0..a.len() as u32 - 1 {
+            let q = start + 2 * k;
+            mesh.add_triangle(q, q + 1, q + 2);
+            mesh.add_triangle(q + 1, q + 2, q + 3);
+        }
+    };
+    let inner: Vec<Pos2> = top.iter().map(|&(q, dir)| q - dir * feather).collect();
+    let outer: Vec<Pos2> = top.iter().map(|&(q, dir)| q + dir * feather).collect();
+
+    // Inside: rows, from top to bottom.
+    let heights: &[f32] = if relief.is_flat() { &[0.0, 1.0] } else { &RELIEF_ROWS };
+    let row = |v: f32| -> Vec<Pos2> {
+        let y = lerp(rect.top(), rect.bottom(), v);
+        inner.iter().map(|&q| Pos2::new(q.x, y.clamp(q.y, flip(q).y.max(q.y)))).collect()
+    };
+    let colors = |points: &[Pos2]| -> Vec<Color32> { points.iter().map(|&q| color(q)).collect() };
+    for pair in heights.windows(2) {
+        let (a, b) = (row(pair[0]), row(pair[1]));
+        strip(&a, &b, &colors(&a), &colors(&b));
+    }
+
+    // Soft edge, all around.
+    let around = |half: &[Pos2]| -> Vec<Pos2> {
+        let mut all: Vec<Pos2> = half.iter().copied().chain(half.iter().rev().map(|&q| flip(q))).collect();
+        all.push(all[0]);
+        all
+    };
+    let (inner, outer) = (around(&inner), around(&outer));
+    strip(&inner, &outer, &colors(&inner), &vec![Color32::TRANSPARENT; outer.len()]);
+    p.add(Shape::mesh(mesh));
 }
 
 /// Windows background blur active: large flat areas become translucent.
@@ -291,18 +592,17 @@ fn card(ui: &mut egui::Ui, height: f32, title: Option<&str>) -> Rect {
 }
 
 /// Arc (angles in radians, 0 = 12 o'clock, clockwise) with rounded ends.
-/// The color goes from `from_color` to `to_color` along the arc.
+/// `color` gives the color along the arc, from 0 to 1.
 #[allow(clippy::too_many_arguments)]
-fn arc(p: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, width: f32, from_color: Color32, to_color: Color32) {
+fn arc(p: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, width: f32, color: impl Fn(f32) -> Color32) {
     let steps = ((((to - from).abs()) / (PI / 40.0)).ceil() as usize).max(2);
     let point = |t: f32| center + Vec2::new(t.sin(), -t.cos()) * radius;
     for i in 0..steps {
         let (t0, t1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
-        let color = mix(from_color, to_color, t1);
-        p.line_segment([point(lerp(from, to, t0)), point(lerp(from, to, t1))], Stroke::new(width, color));
+        p.line_segment([point(lerp(from, to, t0)), point(lerp(from, to, t1))], Stroke::new(width, color(t1)));
     }
-    p.circle_filled(point(from), width / 2.0, from_color);
-    p.circle_filled(point(to), width / 2.0, to_color);
+    p.circle_filled(point(from), width / 2.0, color(0.0));
+    p.circle_filled(point(to), width / 2.0, color(1.0));
 }
 
 /// Rounded horizontal bar filled up to `frac`.
@@ -323,27 +623,121 @@ fn db_frac(db: f32, range_db: f32) -> f32 {
 /// Output meter: accent up to −6 dBFS, orange up to −1, red above.
 fn level_meter(p: &egui::Painter, rect: Rect, db: f32, range_db: f32) {
     hbar(p, rect, 0.0, TRACK);
-    let zones = [(-range_db, -6.0, accent()), (-6.0, -1.0, WARM), (-1.0, 0.0, HOT)];
+    let part = |to: f32| Rect::from_min_size(rect.min, Vec2::new((rect.width() * db_frac(to, range_db)).max(rect.height()), rect.height()));
     // From the hottest to the coolest: each zone covers the start of the next one.
-    for (from, to, color) in zones.iter().rev() {
-        if db > *from {
-            let end = db_frac(db.min(*to), range_db);
-            hbar(p, Rect::from_min_size(rect.min, Vec2::new(rect.width() * end, rect.height())), 1.0, *color);
+    for (from, to, color) in [(-1.0, 0.0, HOT), (-6.0, -1.0, WARM)] {
+        if db > from {
+            hbar(p, part(db.min(to)), 1.0, color);
         }
     }
+    if db > -range_db {
+        accent_fill(p, part(db.min(-6.0)), rect.height() / 2.0, part(-6.0), |c| c);
+    }
+}
+
+/// Metal across a knob ring, from the outside to the inside.
+const RING: [(f32, Color32); 5] = [
+    (0.0, rgb(0xb4c2d0)),
+    (0.25, rgb(0xffffff)),
+    (0.48, rgb(0xb9cbdd)),
+    (0.72, rgb(0x353d48)),
+    (1.0, rgb(0x99938d)),
+];
+
+/// Relief over a knob arc. `tone` gives the color along the arc. The round ends come from
+/// the arc underneath.
+fn relief_ring(p: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, width: f32, relief: Relief, tone: impl Fn(f32) -> Color32) {
+    let feather = 0.5 / p.pixels_per_point();
+    let mut mesh = egui::Mesh::default();
+    let (steps, rows) = (((to - from).abs() / (PI / 90.0)).ceil().max(2.0) as u32, RING.len() as u32 + 2);
+    for k in 0..=steps {
+        let t = k as f32 / steps as f32;
+        let a = lerp(from, to, t);
+        let dir = Vec2::new(a.sin(), -a.cos());
+        let mut vertex = |r: f32, c: Color32| mesh.colored_vertex(center + dir * r, c);
+        vertex(radius + width / 2.0 + feather, Color32::TRANSPARENT);
+        for (v, metal) in RING {
+            let r = radius + (width / 2.0 - feather) * (1.0 - 2.0 * v);
+            let tone = tone(t);
+            vertex(r, relief.apply(tone, || mix(metal, tone, 0.3), || tone));
+        }
+        vertex(radius - width / 2.0 - feather, Color32::TRANSPARENT);
+    }
+    for k in 0..steps {
+        for row in 0..rows - 1 {
+            let q = k * rows + row;
+            mesh.add_triangle(q, q + 1, q + rows);
+            mesh.add_triangle(q + 1, q + rows, q + rows + 1);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+/// Metal of a spectrum bar at (`u`, `v`): the sky of the buttons on a tube, fading into
+/// the shadow toward the bottom, like the other colors.
+fn tube_at(u: f32, v: f32) -> Color32 {
+    let (i, t) = locate(TUBE.len(), |i| TUBE[i].0, u);
+    let light = lerp(TUBE[i - 1].1, TUBE[i].1, t);
+    let toward = if light > 0.0 { Color32::WHITE } else { rgb(0x0c0f14) };
+    mix(mix(metal_profile(0.7 * v), toward, light.abs()), rgb(0x12151a), 0.86 * v.powf(1.5))
+}
+
+/// Ice of a spectrum bar: frost at the top, blue ice, then deeper and deeper water.
+fn frozen_at(water: Color32, u: f32, v: f32) -> Color32 {
+    let ice = mix(water, BLUE_ICE, 0.9 * (-(v / 0.44).powf(1.5)).exp());
+    let frost = mix(ice, FROST, 0.9 * (-(v / 0.2).powf(1.1)).exp());
+    mix(mix(frost, FROST, 0.1 * (1.0 - v) * (1.0 - u)), ABYSS, 0.8 * v.powf(1.6))
+}
+
+/// Spectrum bar with relief. `color` gets the position in the bar, across then down.
+fn relief_bar(p: &egui::Painter, bar: Rect, color: impl Fn(f32, f32) -> Color32) {
+    let (columns, rows) = (TUBE.len() as u32, RELIEF_ROWS.len() as u32);
+    let mut mesh = egui::Mesh::default();
+    for (u, _) in TUBE {
+        for v in RELIEF_ROWS {
+            mesh.colored_vertex(bar.lerp_inside(Vec2::new(u, v)), color(u, v));
+        }
+    }
+    for c in 0..columns - 1 {
+        for r in 0..rows - 1 {
+            let q = c * rows + r;
+            mesh.add_triangle(q, q + 1, q + rows);
+            mesh.add_triangle(q + 1, q + rows, q + rows + 1);
+        }
+    }
+    p.add(Shape::mesh(mesh));
 }
 
 /// Spectrum bars (with reflection and held peaks) in `area`.
 fn spectrum_bars(p: &egui::Painter, area: Rect, levels: &[f32], holds: &[f32], color_t: f32, reflection: bool) {
     let n = levels.len();
-    let gap = (area.width() / n as f32 * 0.22).clamp(1.5, 4.0);
+    let relief = Relief::now();
+    // Metal bars are a little thicker: a round shape needs room.
+    let gap = (area.width() / n as f32 * lerp(0.22, 0.12, relief.metal)).clamp(1.2, 4.0);
     let bw = (area.width() - gap * (n as f32 - 1.0)) / n as f32;
-    let top = mix(MUTED, accent(), color_t);
-    let bottom = mix(TRACK, accent_deep(), color_t);
     for i in 0..n {
+        let color = accent_at(i as f32 / (n as f32 - 1.0).max(1.0));
+        let top = mix(MUTED, color, color_t);
+        let bottom = mix(TRACK, deep(color), color_t);
         let x = area.left() + i as f32 * (bw + gap);
         let h = (area.height() * levels[i]).max(2.0);
-        vgradient(p, Rect::from_min_max(Pos2::new(x, area.bottom() - h), Pos2::new(x + bw, area.bottom())), top, bottom);
+        let bar = Rect::from_min_max(Pos2::new(x, area.bottom() - h), Pos2::new(x + bw, area.bottom()));
+        if relief.is_flat() || color_t <= 0.0 {
+            vgradient(p, bar, top, bottom);
+        } else {
+            // Cold light around the frozen tip.
+            let light = BLUE_ICE.gamma_multiply(0.5 * relief.ice * color_t * levels[i].min(1.0));
+            let halo = Rect::from_min_max(bar.min - Vec2::new(gap, 7.0), Pos2::new(bar.right() + gap, bar.top() + 0.4 * h));
+            if relief.ice > 0.0 {
+                let tip = bar.top();
+                vgradient(p, Rect::from_min_max(halo.min, Pos2::new(halo.right(), tip)), Color32::TRANSPARENT, light);
+                vgradient(p, Rect::from_min_max(Pos2::new(halo.left(), tip), halo.max), light, Color32::TRANSPARENT);
+            }
+            relief_bar(p, bar, |u, v| {
+                let flat = mix(top, bottom, v);
+                mix(flat, relief.apply(flat, || tube_at(u, v), || frozen_at(color, u, v)), color_t)
+            });
+        }
         if reflection {
             let refl = Rect::from_min_size(Pos2::new(x, area.bottom() + 2.0), Vec2::new(bw, (h * 0.35).min(26.0)));
             vgradient(p, refl, bottom.gamma_multiply(0.35), Color32::TRANSPARENT);
@@ -420,8 +814,7 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
     let visible = ctx.animate_bool_with_time(id.with("vis"), selected.is_some(), 0.2);
     if visible > 0.0 {
         let thumb = Rect::from_min_size(rect.min + Vec2::new(pos * seg_w, 0.0), Vec2::new(seg_w, size.y)).shrink(3.0);
-        let r = CornerRadius::same(((size.y - 6.0) / 2.0) as u8);
-        p.rect_filled(thumb, r, accent().gamma_multiply(visible));
+        accent_fill(&p, thumb, (size.y - 6.0) / 2.0, thumb, |c| c.gamma_multiply(visible));
     }
 
     let hovered = response.hover_pos().map(|h| ((h.x - rect.left()) / seg_w).floor() as usize);
@@ -463,13 +856,14 @@ fn pill_button_id(ui: &mut egui::Ui, id: Id, label: &str, width: f32, highlight:
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.15);
     let press = press_feedback(ui, &response, if highlight { TEXT } else { accent() });
     let p = ui.painter_at(rect.expand(2.0));
-    let (fill, ink) = if highlight {
-        (mix(mix(accent(), TEXT, hover * 0.3), accent_deep(), press * 0.35), on_accent())
-    } else {
-        (mix(mix(SURFACE, TRACK, hover), CARD_BORDER_HOVER, press), TEXT)
-    };
     let body = pressed_rect(rect, press, 0.05);
-    p.rect_filled(body, CornerRadius::same(16), fill);
+    let ink = if highlight {
+        accent_fill(&p, body, 16.0, body, |c| mix(mix(c, TEXT, hover * 0.3), deep(c), press * 0.35));
+        on_accent()
+    } else {
+        p.rect_filled(body, CornerRadius::same(16), mix(mix(SURFACE, TRACK, hover), CARD_BORDER_HOVER, press));
+        TEXT
+    };
     let font = 13.0 * (1.0 - 0.04 * press);
     p.text(body.center(), Align2::CENTER_CENTER, label, FontId::proportional(font), ink);
     if response.hovered() {
@@ -489,7 +883,7 @@ fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
     let t = ease_out_cubic(ui.ctx().animate_bool_with_time(response.id, *on, 0.18));
     let press = press_feedback(ui, &response, accent());
     let p = ui.painter_at(rect.expand(2.0));
-    p.rect_filled(rect, CornerRadius::same(11), mix(mix(TRACK, accent(), t), TEXT, 0.12 * press));
+    accent_fill(&p, rect, 11.0, rect, |c| mix(mix(TRACK, c, t), TEXT, 0.12 * press));
     // Thumb: it stretches while pressed, as if under a finger.
     let x = lerp(rect.left() + 11.0, rect.right() - 11.0, t);
     let stretch = 5.0 * press;
@@ -516,10 +910,11 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     if t > 0.0 {
         glow(&p, c, 34.0 + 10.0 * level, accent(), t * (0.6 + 1.4 * level));
     }
-    p.circle_filled(c, (19.0 + hover) * (1.0 - 0.1 * press), mix(SURFACE, accent(), t));
+    let disc = Rect::from_center_size(c, Vec2::splat(2.0 * (19.0 + hover) * (1.0 - 0.1 * press)));
+    accent_fill(&p, disc, disc.width() / 2.0, disc, |c| mix(SURFACE, c, t));
     let ink = mix(MUTED, on_accent(), t);
     // "Power" glyph: arc open at the top + vertical line.
-    arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, ink, ink);
+    arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, |_| ink);
     p.line_segment([c - Vec2::new(0.0, 10.0), c - Vec2::new(0.0, 2.0)], Stroke::new(2.2, ink));
     if response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -680,7 +1075,8 @@ fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, pre
     hbar(&p, bar, 0.0, TRACK);
     if frac > 0.0 {
         let fill = Rect::from_min_size(bar.min, Vec2::new((bar.width() * frac).max(h), h));
-        p.rect_filled(fill, CornerRadius::same((h / 2.0) as u8), mix(TEXT, accent(), 0.5 + 0.5 * hover));
+        let ice = Relief::now().ice;
+        accent_fill(&p, fill, h / 2.0, bar, |c| mix(TEXT, mix(c, accent(), 0.65 * ice), 0.5 + 0.5 * hover));
     }
     if hover > 0.0 {
         let x = bar.left() + bar.width() * frac;
@@ -721,7 +1117,7 @@ fn volume_slider(ui: &egui::Ui, rect: Rect, value: &mut f32, shown: &mut f32, dt
     let x = lerp(track.left(), track.right(), (*shown - spec.min) / (spec.max - spec.min));
     let bar = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
     p.rect_filled(bar, CornerRadius::same(3), TRACK);
-    p.rect_filled(Rect::from_min_max(bar.min, Pos2::new(x, bar.bottom())), CornerRadius::same(3), accent());
+    accent_fill(p, Rect::from_min_max(bar.min, Pos2::new(x, bar.bottom())), 3.0, bar, |c| c);
     p.circle_filled(Pos2::new(x, rect.center().y), 7.0 + hover, TEXT);
     changed
 }
@@ -794,12 +1190,19 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
     let angle = |v: f32| (-135.0 + 270.0 * (v - spec.min) / (spec.max - spec.min)) * PI / 180.0;
     let radius = 31.0;
 
-    arc(&p, center, radius, angle(spec.min), angle(spec.max), 5.0, TRACK, TRACK);
+    arc(&p, center, radius, angle(spec.min), angle(spec.max), 5.0, |_| TRACK);
     let (a, b) = (angle(spec.origin), angle(*shown));
+    let dial = ((a - angle(spec.min)) / (1.5 * PI), (b - angle(spec.min)) / (1.5 * PI));
     if (a - b).abs() > 0.01 {
         let width = 5.0 + hover;
-        arc(&p, center, radius, a, b, width + 7.0, accent().gamma_multiply(0.06 + 0.06 * hover), accent().gamma_multiply(0.1 + 0.1 * hover));
-        arc(&p, center, radius, a, b, width, accent_deep(), accent());
+        arc(&p, center, radius, a, b, width + 7.0, |t| accent_at(t).gamma_multiply(lerp(0.06, 0.1, t) * (1.0 + hover)));
+        arc(&p, center, radius, a, b, width, |t| accent_arc(t, dial));
+        let relief = Relief::now();
+        if !relief.is_flat() {
+            relief_ring(&p, center, radius, a, b, width, relief, |t| accent_arc(t, dial));
+            let tip = center + Vec2::new(b.sin(), -b.cos()) * radius;
+            glow(&p, tip, 13.0, BLUE_ICE, 1.3 * relief.ice);
+        }
     }
 
     // Central disc and pointer.
@@ -933,7 +1336,7 @@ impl<'a> RadioApp<'a> {
         let ctx = cc.egui_ctx.clone();
         platform::set_waker(Some(Box::new(move || ctx.request_repaint())));
 
-        set_accent_now(ACCENTS[core.accent % ACCENTS.len()].1);
+        approach_accent(&chosen_accent(core.accent), 1.0);
         let mut s = core.settings;
         let knob_shown = std::array::from_fn(|i| *(KNOBS[i].field)(&mut s));
         let demo = std::env::var_os("HZFX_DEMO").is_some();
@@ -964,7 +1367,7 @@ impl<'a> RadioApp<'a> {
             knob_shown,
             art,
             halo: accent(),
-            bg_palette: [accent(); 3],
+            bg_palette: [accent(), accent_at(0.0), accent()],
             seek_preview: None,
             pending_seek: None,
             applied_mode: None,
@@ -1053,11 +1456,10 @@ impl<'a> RadioApp<'a> {
                 });
             }
         }
-        let target_accent = ACCENTS[self.core.accent % ACCENTS.len()].1;
-        set_accent_now(approach_color(accent(), target_accent, 10.0, dt));
+        approach_accent(&chosen_accent(self.core.accent), 1.0 - (-10.0 * dt).exp());
         let target_halo = self.art.as_ref().map_or(accent(), |a| a.dominant);
         self.halo = approach_color(self.halo, target_halo, 3.0, dt);
-        let target_palette = self.art.as_ref().map_or([accent(); 3], |a| a.palette);
+        let target_palette = self.art.as_ref().map_or([accent(), accent_at(0.0), accent()], |a| a.palette);
         for (c, t) in self.bg_palette.iter_mut().zip(target_palette) {
             *c = approach_color(*c, t, 1.5, dt);
         }
@@ -1327,7 +1729,7 @@ impl<'a> RadioApp<'a> {
             None => {
                 // No cover: label in the accent color, with a mark to see the record
                 // spin.
-                p.circle_filled(c, label_r, mix(accent_deep(), SURFACE, 0.35));
+                p.circle_filled(c, label_r, mix(deep(accent()), SURFACE, 0.35));
                 let mark = Vec2::new(self.vinyl_angle.cos(), self.vinyl_angle.sin());
                 p.line_segment([c + mark * label_r * 0.35, c + mark * label_r * 0.8], Stroke::new((r * 0.05).max(1.5), accent()));
             }
@@ -1371,7 +1773,7 @@ impl<'a> RadioApp<'a> {
             p.rect_filled(
                 Rect::from_center_size(Pos2::new(base.x + 1.5 + i as f32 * 5.0, base.y), Vec2::new(3.0, h.max(4.0))),
                 CornerRadius::same(2),
-                accent(),
+                mark_at(i as f32 / 5.0),
             );
         }
         let name = p.text(Pos2::new(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, "HzFX", FontId::proportional(22.0), TEXT);
@@ -1675,25 +2077,37 @@ impl<'a> RadioApp<'a> {
     }
 
     fn draw_accent_picker(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Color").color(MUTED));
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for i in ACCENT_ORDER {
-                let (name, color) = &ACCENTS[i];
-                let (rect, response) = alloc(ui, Vec2::splat(26.0), Id::NULL.with(("accent", i)), Sense::click());
-                let press = press_feedback(ui, &response, *color);
-                let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12) - 0.6 * press;
-                let selected = ui.ctx().animate_bool_with_time(response.id.with("sel"), self.core.accent == i, 0.2);
-                let p = ui.painter_at(rect.expand(3.0));
-                p.circle_filled(rect.center(), 9.0 + 2.0 * hover, *color);
-                if selected > 0.0 {
-                    p.circle_stroke(rect.center(), 12.5, Stroke::new(2.0, color.gamma_multiply(selected)));
+        for (label, indices) in ACCENT_ROWS {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(66.0, 26.0), Sense::hover());
+                text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, 13.0, MUTED);
+                for &i in indices {
+                    self.draw_accent_swatch(ui, i);
                 }
-                if response.on_hover_text(*name).clicked() {
-                    self.core.set_accent(i);
-                }
-            }
+            });
+        }
+    }
+
+    fn draw_accent_swatch(&mut self, ui: &mut egui::Ui, i: usize) {
+        let Accent { name, main: color, stops, material } = ACCENTS[i];
+        let (rect, response) = alloc(ui, Vec2::splat(26.0), Id::NULL.with(("accent", i)), Sense::click());
+        let press = press_feedback(ui, &response, color);
+        let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12) - 0.6 * press;
+        let selected = ui.ctx().animate_bool_with_time(response.id.with("sel"), self.core.accent == i, 0.2);
+        let p = ui.painter_at(rect.expand(3.0));
+        let disc = Rect::from_center_size(rect.center(), Vec2::splat(2.0 * (9.0 + 2.0 * hover)));
+        let relief = Relief::of(material);
+        gradient_fill(&p, disc, disc.width() / 2.0, disc, relief, |t, v| {
+            let flat = at_stop(t, |i| stops[i]);
+            relief.apply(flat, || metal_at(t, v), || ice_at(flat, v))
         });
+        if selected > 0.0 {
+            p.circle_stroke(rect.center(), 12.5, Stroke::new(2.0, color.gamma_multiply(selected)));
+        }
+        if response.on_hover_text(name).clicked() {
+            self.core.set_accent(i);
+        }
     }
 
     fn draw_full(&mut self, ui: &mut egui::Ui, dt: f32) {
@@ -1957,17 +2371,21 @@ mod tests {
 
     #[test]
     fn every_accent_is_offered_once_and_keeps_its_text_readable() {
-        let mut order = ACCENT_ORDER;
+        let mut order: Vec<usize> = ACCENT_ROWS.iter().flat_map(|(_, row)| row.iter().copied()).collect();
         order.sort_unstable();
         assert!(order.iter().copied().eq(0..ACCENTS.len()));
-        let luminance = |c: Color32| {
-            let [r, g, b, _] = egui::Rgba::from(c).to_array();
-            0.2126 * r + 0.7152 * g + 0.0722 * b
-        };
-        for (name, color) in ACCENTS {
-            let (a, b) = (luminance(color), luminance(ink_on(color)));
-            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-            assert!(contrast >= 4.5, "{name}: {contrast}");
+        for Accent { name, stops, material, .. } in ACCENTS {
+            let ink = luminance(ink_on(at_stop(0.5, |i| stops[i])));
+            let relief = Relief::of(material);
+            // Labels stay away from the ends of a button, and in the middle of its height.
+            for t in (3..=20).map(|k| k as f32 / 24.0) {
+                for v in (30..=68).map(|v| v as f32 / 100.0) {
+                    let flat = at_stop(t, |i| stops[i]);
+                    let back = luminance(relief.apply(flat, || metal_at(t, v), || ice_at(flat, v)));
+                    let contrast = (back.max(ink) + 0.05) / (back.min(ink) + 0.05);
+                    assert!(contrast >= 4.5, "{name} at {t}, {v}: {contrast}");
+                }
+            }
         }
     }
 }

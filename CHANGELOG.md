@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 (2026-12-22)
+
+- **Nine gradients** in **Settings > Appearance**, next to the plain colors: Crimson, Sunset, Citrus, Ocean, Frost, Ice, Aurora, Neon and Chrome. They color the spectrum, buttons, knobs, volume and meters.
+- **Frost** and **Chrome** have their own look: ice over deep water, and polished metal.
+
 ## 1.0.2 (2026-12-22)
 
 - Fixed: the app didn't notice that Scoop had installed it, so its own **Update** button could get in the way.
