@@ -52,16 +52,57 @@ jobs:
           git tag -f "v$VERSION"
           git push -f origin "v$VERSION"
           gh release create "v$VERSION" HzFX.exe --verify-tag --latest --title "HzFX $VERSION" --notes-file notes.md
-          # Builds from before 1.0 follow these two releases, and look for
-          # "radio-fx.exe" if they date from when the app was called Radio FX.
-          # Once nobody uses them anymore, delete the releases: this is skipped.
-          cp HzFX.exe radio-fx.exe
-          for old in latest experimental; do
-            if gh release view "$old" >/dev/null 2>&1; then
-              gh release upload "$old" HzFX.exe radio-fx.exe --clobber
-              gh release edit "$old" --title "Updates for builds before 1.0" --notes "commit: $GITHUB_SHA"
-            fi
-          done
+
+  scoop:
+    # Points bucket/hzfx.json to the new version, once Scoop has really installed it.
+    needs: windows
+    if: needs.windows.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Update the manifest
+        shell: bash
+        run: |
+          gh release download "v$VERSION" --pattern HzFX.exe --dir download
+          hash=$(sha256sum download/HzFX.exe | cut -d' ' -f1 | tr -d '\\')
+          url="https://github.com/0xlwd/hzfx/releases/download/v$VERSION/HzFX.exe"
+          jq --indent 4 --arg v "$VERSION" --arg u "$url" --arg h "$hash" \
+            '.version = $v | .architecture."64bit" = {url: $u, hash: $h}' bucket/hzfx.json | tr -d '\r' > manifest.new
+          mv manifest.new bucket/hzfx.json
+          cat bucket/hzfx.json
+      - name: Install and uninstall with Scoop
+        shell: pwsh
+        run: |
+          Invoke-RestMethod https://get.scoop.sh -OutFile install-scoop.ps1
+          ./install-scoop.ps1 -RunAsAdmin
+          $env:Path = "$HOME\scoop\shims;$env:Path"
+          scoop install "$PWD\bucket\hzfx.json"
+          $app = "$HOME\scoop\apps\hzfx\current"
+          # The app looks for the two .json files to know that Scoop installed it.
+          foreach ($file in 'HzFX.exe', 'manifest.json', 'install.json') {
+            if (-not (Test-Path "$app\$file")) { throw "$file is missing" }
+          }
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
+          Set-ItemProperty $run -Name RadioFX -Value test
+          scoop uninstall hzfx
+          if (Test-Path $app) { throw 'still installed' }
+          if ((Get-Item $run).GetValue('RadioFX')) { throw 'still launched with Windows' }
+          exit 0
+      - name: Publish the manifest
+        shell: bash
+        run: |
+          if git diff --quiet -- bucket; then echo "Already up to date"; exit 0; fi
+          git config user.name "$(git log -1 --format=%an)"
+          git config user.email "$(git log -1 --format=%ae)"
+          git add bucket/hzfx.json
+          git commit -m "Scoop: HzFX $VERSION [skip ci]"
+          git push origin main
 
   macos:
     # Only for releases (and pull requests, as a check). To try again when no Mac was

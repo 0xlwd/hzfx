@@ -16,6 +16,13 @@ Mac:      Spotify ──► BlackHole ──► HzFX ──► Headphones / spea
 1. Download [HzFX.exe](https://github.com/0xlwd/hzfx/releases/latest/download/HzFX.exe) and run it. Nothing else to install (Windows 10 version 2004 or newer). The exe isn't signed, so Windows may show a warning: click **More info > Run anyway**.
 2. Play a song in Spotify. The input in **Settings** is **Spotify (direct)**.
 
+Or with [Scoop](https://scoop.sh):
+
+```sh
+scoop bucket add hzfx https://github.com/0xlwd/hzfx
+scoop install hzfx
+```
+
 Other music apps work too: Deezer, Apple Music, iTunes, TIDAL, Amazon Music, Qobuz, YouTube Music (desktop app), Media Player, foobar2000, MusicBee, AIMP, Winamp and VLC. They show up in **Settings > Input** while they run (**Refresh the list** if needed). Only the chosen app goes through HzFX; everything else on the PC plays as usual. The title and artwork also come from that app only: a video in the browser shows **Nothing playing**. Some apps (Spotify) have an unreadable media ID, so HzFX recognizes it the first time the app plays while it's the only player.
 
 **How the direct capture works** (with Spotify as the example). Windows can capture one app's sound, but only *after* its volume in the mixer, and Spotify keeps playing in your headphones too. So HzFX lowers Spotify by 60 dB through its per-channel levels in the volume mixer (inaudible under the radio sound) and raises the capture by the same amount. Spotify's own volume slider changes its main volume, which HzFX leaves alone, so it keeps working. If the capture ever arrives louder than expected, the compensation turns off within one audio block. Spotify's levels come back when Spotify closes, when you quit HzFX or switch to a cable, and at the next launch after a crash. If HzFX quits while Spotify is closed, a small hidden helper waits for Spotify to restore them.
@@ -113,7 +120,7 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray. If you rename or move the exe, open it once and Windows will find it again.
 - Settings are saved in `%APPDATA%\HzFX` (`~/.config/hzfx` on Mac). See [Files on your computer](#files-on-your-computer).
 - Running the exe while it's already running just reopens the window.
-- **Updates**: at startup and every 6 hours, the app looks for a newer release and shows an **Update** button. The version you had before is kept (about 9 MB in the settings folder), so you can go back to it from **Settings > Version**.
+- **Updates**: at startup and every 6 hours, the app looks for a newer release and shows an **Update** button. The version you had before is kept (about 9 MB in the settings folder), so you can go back to it from **Settings > Version**. If you installed HzFX with Scoop, update it with `scoop update hzfx`.
 
 ## Files on your computer
 
@@ -128,7 +135,7 @@ Everything is in `%APPDATA%\HzFX` (`~/.config/hzfx` on Mac). The folder was call
 | `previous.exe`, `previous.txt` | The version you had before the last update |
 | `hzfx.log` | Diagnostic log, without song titles |
 
-To remove HzFX, turn off **Launch with Windows**, quit the app, then delete the exe and this folder.
+To remove HzFX, turn off **Launch with Windows**, quit the app, then delete the exe (or run `scoop uninstall hzfx`) and this folder.
 
 ## Known limits
 
@@ -169,6 +176,7 @@ src/
     └── resampler.rs   Variable-ratio resampler (windowed sinc)
 build.rs           Exe icon and metadata, build commit
 assets/            Icons (regenerate with `cargo test export_icon -- --ignored`) and fonts
+bucket/            Scoop manifest, updated by the CI at each release
 packaging/         Mac app (Info.plist, build script) and release notes
 ```
 

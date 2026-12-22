@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 (2026-12-22)
+
+- HzFX can be installed with [Scoop](https://scoop.sh). In that case, updates go through Scoop: the app tells you when there is one.
+
 ## 1.0.0 (2026-12-22)
 
 First numbered version. The app was called Radio FX before.

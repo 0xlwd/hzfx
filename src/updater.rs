@@ -20,6 +20,8 @@ pub enum UpdateState {
     Checking,
     UpToDate,
     Available { version: String, url: String },
+    /// Newer version, but Scoop installed the app: it must also do the update.
+    AvailableInScoop { version: String },
     Downloading,
     /// New exe in place: all that's left is to restart.
     Installed,
@@ -46,6 +48,12 @@ fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> 
     let valid = is_commit || version_numbers(id).is_some();
     (valid && id != current && exe_size >= MIN_EXE_BYTES)
         .then(|| if is_commit { id[..7].to_string() } else { id.to_string() })
+}
+
+/// Scoop leaves these two files next to the apps it installs.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn installed_by_scoop(folder: &std::path::Path) -> bool {
+    ["manifest.json", "install.json"].iter().all(|f| folder.join(f).is_file())
 }
 
 /// "1.2.3" or "v1.2.3" → (1, 2, 3).
@@ -85,7 +93,8 @@ impl Updater {
                         // An installation in progress or done must not start again.
                         let busy = matches!(*state, UpdateState::Downloading | UpdateState::Installed);
                         // Offline at the time of the check: keep what we knew.
-                        let lost = matches!((&*state, &result), (UpdateState::Available { .. }, UpdateState::Unavailable(_)));
+                        let known = matches!(*state, UpdateState::Available { .. } | UpdateState::AvailableInScoop { .. });
+                        let lost = known && matches!(result, UpdateState::Unavailable(_));
                         if !busy && !lost {
                             *state = result;
                         }
@@ -179,7 +188,7 @@ fn parse_release(json: &str) -> Result<(String, String), &'static str> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{is_newer, parse_release, usable_previous, UpdateState, MIN_EXE_BYTES, VERSION};
+    use super::{installed_by_scoop, is_newer, parse_release, usable_previous, UpdateState, MIN_EXE_BYTES, VERSION};
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Command;
@@ -211,10 +220,15 @@ mod imp {
             Err(e) => return UpdateState::Unavailable(e),
         };
         match parse_release(&json) {
+            Ok((version, _)) if is_newer(&version, VERSION) && by_scoop() => UpdateState::AvailableInScoop { version },
             Ok((version, url)) if is_newer(&version, VERSION) => UpdateState::Available { version, url },
             Ok(_) => UpdateState::UpToDate,
             Err(e) => UpdateState::Unavailable(e.into()),
         }
+    }
+
+    fn by_scoop() -> bool {
+        std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(installed_by_scoop))
     }
 
     fn old_path(exe: &std::path::Path) -> PathBuf {
@@ -275,6 +289,9 @@ mod imp {
     }
 
     pub fn previous() -> Option<String> {
+        if by_scoop() {
+            return None;
+        }
         let (copy, note) = previous_paths()?;
         usable_previous(&std::fs::read_to_string(note).ok()?, std::fs::metadata(copy).ok()?.len(), VERSION)
     }
@@ -323,6 +340,17 @@ mod tests {
         let commit = "613993d0c93690e1506ddd1b0eb4da2c0d96407f";
         assert_eq!(usable_previous(commit, 8_600_000, "1.0.0").as_deref(), Some("613993d"));
         assert_eq!(usable_previous(&format!("{commit}\nRadioFX\n"), 8_600_000, "1.0.0").as_deref(), Some("613993d"));
+    }
+
+    #[test]
+    fn recognizes_a_scoop_install() {
+        let dir = std::env::temp_dir().join(format!("hzfx-scoop-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+        assert!(!installed_by_scoop(&dir));
+        std::fs::write(dir.join("install.json"), "{}").unwrap();
+        assert!(installed_by_scoop(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

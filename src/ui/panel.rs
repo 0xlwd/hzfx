@@ -498,6 +498,7 @@ impl RadioApp<'_> {
             UpdateState::Checking => "checking for updates…".to_string(),
             UpdateState::UpToDate => "up to date".to_string(),
             UpdateState::Available { version, .. } => format!("{version} is available"),
+            UpdateState::AvailableInScoop { version } => format!("get {version} with \"scoop update hzfx\""),
             UpdateState::Downloading => "downloading…".to_string(),
             UpdateState::Installed => "restarting…".to_string(),
             UpdateState::Unavailable(e) => format!("updates unavailable: {e}"),

@@ -1,0 +1,27 @@
+{
+    "version": "1.0.0",
+    "description": "FM, AM and vintage radio sound for Spotify and other music apps.",
+    "homepage": "https://github.com/0xlwd/hzfx",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/0xlwd/hzfx/releases/download/v1.0.0/HzFX.exe",
+            "hash": "c15b9622a46e53b1495a8a1a5f98afeca69416cc4dedb015b994525a3a6c7aa8"
+        }
+    },
+    "shortcuts": [
+        [
+            "HzFX.exe",
+            "HzFX"
+        ]
+    ],
+    "pre_uninstall": "if ($cmd -eq 'uninstall') { Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'RadioFX' -ErrorAction SilentlyContinue }",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/0xlwd/hzfx/releases/download/v$version/HzFX.exe"
+            }
+        }
+    }
+}
