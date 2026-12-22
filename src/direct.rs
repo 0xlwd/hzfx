@@ -13,7 +13,7 @@
 //! restored even if the app crashes.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -90,20 +90,12 @@ pub fn running_apps() -> Vec<&'static MusicApp> {
     MUSIC_APPS.iter().filter(|a| !app_processes(a, &snapshot).pids.is_empty()).collect()
 }
 
-/// Status shown in the settings (also useful in test reports).
-#[derive(Clone, Debug, Default)]
-pub struct DirectStatus {
-    pub text: String,
-    /// Peak of the raw capture (before compensation), in dBFS.
-    pub raw_peak_db: f32,
-    pub capturing: bool,
-}
-
 /// Running capture. Stopping it (drop) restores Spotify's volume.
 pub struct DirectCapture {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    pub status: Arc<Mutex<DirectStatus>>,
+    /// Status shown in the settings.
+    pub status: Arc<Mutex<String>>,
 }
 
 impl Drop for DirectCapture {
@@ -120,7 +112,7 @@ impl Drop for DirectCapture {
 /// restarts on its own).
 pub fn start(app: &'static MusicApp, mut on_audio: Box<dyn FnMut(&[f32]) + Send>, failed: Arc<AtomicBool>) -> DirectCapture {
     let stop = Arc::new(AtomicBool::new(false));
-    let status = Arc::new(Mutex::new(DirectStatus { text: "Starting…".into(), raw_peak_db: -120.0, capturing: false }));
+    let status = Arc::new(Mutex::new("Starting…".to_string()));
     let (thread_stop, thread_status) = (stop.clone(), status.clone());
     let thread = std::thread::Builder::new()
         .name("music-capture".into())
@@ -137,10 +129,7 @@ pub fn start(app: &'static MusicApp, mut on_audio: Box<dyn FnMut(&[f32]) + Send>
                 Ok(()) => log("capture stopped"),
                 Err(e) => {
                     log(&format!("capture failed: {e}"));
-                    set_status(&thread_status, |s| {
-                        s.text = e;
-                        s.capturing = false;
-                    });
+                    set_status(&thread_status, e);
                     failed.store(true, Ordering::Relaxed);
                 }
             }
@@ -182,13 +171,13 @@ pub fn crashed_last_time() -> bool {
     crashed
 }
 
-fn set_status(status: &Mutex<DirectStatus>, f: impl FnOnce(&mut DirectStatus)) {
+fn set_status(status: &Mutex<String>, text: String) {
     if let Ok(mut s) = status.lock() {
-        f(&mut s);
+        *s = text;
     }
 }
 
-fn run(app: &'static MusicApp, on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<DirectStatus>) -> Result<(), String> {
+fn run(app: &'static MusicApp, on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBool, status: &Mutex<String>) -> Result<(), String> {
     // 1. Wait for Spotify.
     let mut silence = SilenceClock::new();
     let mut last_look: Option<Instant> = None;
@@ -203,7 +192,7 @@ fn run(app: &'static MusicApp, on_audio: &mut dyn FnMut(&[f32]), stop: &AtomicBo
                 log(&format!("{} found: root pid {root}, all {:?}", app.name, procs.pids));
                 break root;
             }
-            set_status(status, |s| s.text = format!("Waiting for {}…", app.name));
+            set_status(status, format!("Waiting for {}…", app.name));
         }
         // Silence in the meantime, so the output doesn't run dry.
         silence.feed(on_audio);
@@ -290,8 +279,6 @@ struct Shared {
     gone: AtomicBool,
     /// The capture is over: the watcher stops.
     done: AtomicBool,
-    /// Raw peak since the last status update (bits of an f32 ≥ 0).
-    peak_bits: AtomicU32,
 }
 
 const NOT_LOWERED: u64 = u64::MAX;
@@ -304,7 +291,6 @@ impl Shared {
             recheck: AtomicBool::new(true),
             gone: AtomicBool::new(false),
             done: AtomicBool::new(false),
-            peak_bits: AtomicU32::new(0),
         }
     }
 
@@ -383,7 +369,6 @@ fn capture_loop(
             }
 
             let block_peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
-            shared.peak_bits.fetch_max(block_peak.to_bits(), Ordering::Relaxed);
             // For the song display: the captured app is really playing.
             // Threshold relative to its slider: at low volume, it still plays.
             if block_peak > 1e-6 * crate::params::app_volume().max(0.001) {
@@ -414,7 +399,7 @@ fn capture_loop(
 }
 
 /// Watches Spotify: still running, still lowered, and the displayed status.
-fn watch_app(app: &'static MusicApp, root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, status: &Mutex<DirectStatus>) {
+fn watch_app(app: &'static MusicApp, root: u32, quiet: f32, shared: &Shared, stop: &AtomicBool, status: &Mutex<String>) {
     // SAFETY: COM initialized for this thread, released at the end.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut lowered = Lowered::NoSession;
@@ -450,26 +435,14 @@ fn watch_app(app: &'static MusicApp, root: u32, quiet: f32, shared: &Shared, sto
             } else if shared.lowered_since_ms.load(Ordering::Relaxed) == NOT_LOWERED {
                 shared.lowered_since_ms.store(shared.now_ms(), Ordering::Relaxed);
             }
-            if due {
-                let peak = f32::from_bits(shared.peak_bits.swap(0, Ordering::Relaxed));
-                let peak_db = 20.0 * peak.max(1e-9).log10();
-                let quiet_db = 20.0 * quiet.log10();
-                set_status(status, |s| {
-                    s.capturing = true;
-                    s.raw_peak_db = peak_db;
-                    s.text = match lowered {
-                        Lowered::NoSession => format!("Capturing {}. Its volume isn't lowered yet (play a song).", app.name),
-                        Lowered::Channels => format!(
-                            "Capturing {0}, lowered by {1:.0} dB through its channel levels. {0}'s own volume works normally.",
-                            app.name, -quiet_db
-                        ),
-                        Lowered::Master => format!(
-                            "Capturing {0}, lowered by {1:.0} dB through its main volume: use the Windows volume, not {0}'s.",
-                            app.name, -quiet_db
-                        ),
-                    };
-                });
-            }
+            set_status(
+                status,
+                match lowered {
+                    Lowered::NoSession => format!("Play a song in {}.", app.name),
+                    Lowered::Channels => format!("Capturing {}.", app.name),
+                    Lowered::Master => format!("Capturing {0}. Change the volume in Windows, not in {0}.", app.name),
+                },
+            );
         }
         // The app's volume slider (its main volume, left alone when lowering
         // through the channels).

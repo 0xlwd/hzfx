@@ -156,7 +156,7 @@ impl Core {
             core.start();
         }
         if fell_back {
-            core.status = "Direct capture closed the app last time, so HzFX went back to the cable.".into();
+            core.status = "HzFX closed unexpectedly last time, so it went back to the virtual cable.".into();
         }
         core
     }
@@ -404,7 +404,7 @@ impl Core {
 
     /// Status of the direct capture, to display.
     #[cfg(windows)]
-    pub fn direct_status(&self) -> Option<crate::direct::DirectStatus> {
+    pub fn direct_status(&self) -> Option<String> {
         let capture = self.engine.as_ref()?.direct.as_ref()?;
         capture.status.lock().ok().map(|s| s.clone())
     }

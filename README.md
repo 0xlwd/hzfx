@@ -70,7 +70,7 @@ In the side panel:
 
 **Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
 
-Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). On each tile, the taller and more even the bars, the more compressed the sound. Turning a knob switches to **Custom**, the last tile: your own settings stay there, so you can try a preset and come back to them. **Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
+Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). On each tile, the taller and more even the bars, the more compressed the sound. Turning a knob switches to **Custom**, the last tile: your own settings stay there, so you can try a preset and come back to them. **Switch to the Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
 
 Three stations, at the top right of the presets:
 

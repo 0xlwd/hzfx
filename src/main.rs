@@ -120,7 +120,8 @@ fn main() {
     }
     core.finish_track();
     core.save_now();
-    crashlog::log("quit: settings saved");
+    let dropouts = core.meters.underruns.load(std::sync::atomic::Ordering::Relaxed);
+    crashlog::log(&format!("quit: settings saved ({dropouts} output dropouts since launch)"));
     // Stopping the direct capture restores Spotify's volume… if it is running.
     // Otherwise, a helper process waits for it to come back.
     drop(core);

@@ -105,7 +105,7 @@ impl RadioApp<'_> {
         });
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 230.0), Sense::hover());
         changed |= eq_graph::eq_editor(ui, rect.shrink2(Vec2::new(6.0, 8.0)), &mut eq, &self.spectrum, Id::NULL.with("eq_nodes"));
-        note(ui, "Drag the points. Scroll on a point to change its width, double-click to reset it.");
+        note(ui, "Scroll on a point to change its width, double-click to reset it.");
         changed |= eq_graph::band_rows(ui, &mut eq);
         if changed {
             self.core.set_user_eq(eq);
@@ -116,15 +116,14 @@ impl RadioApp<'_> {
         let default_apo = crate::apo::default_config_path();
         if self.core.headphone.bands.is_empty() {
             section_title(ui, "Headphone correction");
-            ui.label(egui::RichText::new(
-                "Import your headphone correction from Equalizer APO. It's applied at the very end, \
-                 to both the original and the radio sound.",
-            ).color(TEXT));
-            if let Some(path) = &default_apo
-                && pill_button(ui, "Import from Equalizer APO", 230.0, true).clicked() {
+            if let Some(path) = &default_apo {
+                if pill_button(ui, "Import from Equalizer APO", 230.0, true).clicked() {
                     self.core.import_apo(path);
                 }
-            note(ui, "You can also drop an APO config file (.txt) on the window.");
+            } else {
+                ui.label(egui::RichText::new("Drop an Equalizer APO config file (.txt) on the window to import it.").color(TEXT));
+            }
+            note(ui, "The correction applies to both Original and Radio.");
         } else {
             let mut set = self.core.headphone.clone();
             ui.horizontal(|ui| {
@@ -185,10 +184,10 @@ impl RadioApp<'_> {
         note(
             ui,
             match current {
-                CrossfeedMode::Off => "Each ear only hears its own channel: very wide stereo, sound inside your head.",
-                CrossfeedMode::Light => "A little of the other channel in the bass. Subtle, keeps the stereo wide.",
-                CrossfeedMode::Natural => "Each ear gets some of the other channel, like with speakers. Less tiring on long sessions and on old, very wide mixes.",
-                CrossfeedMode::Speakers => "Like two speakers in front of you: more of the other channel, the small delay between ears and a hint of room. The sound moves out of your head.",
+                CrossfeedMode::Off => "Each ear only hears its own side.",
+                CrossfeedMode::Light => "Each ear also hears a little of the other side. The stereo stays wide.",
+                CrossfeedMode::Natural => "Each ear hears more of the other side, which is less tiring over long sessions.",
+                CrossfeedMode::Speakers => "The music seems to come from two speakers in front of you.",
             },
         );
     }
@@ -214,7 +213,7 @@ impl RadioApp<'_> {
 
         section_title(ui, "My presets");
         if self.core.custom_presets.is_empty() {
-            note(ui, "None yet. Set the knobs, then save them here.");
+            note(ui, "No presets yet.");
         }
         let mut to_apply = None;
         let mut to_delete = None;
@@ -246,7 +245,7 @@ impl RadioApp<'_> {
                 self.core.save_custom_preset(&name);
             }
         });
-        note(ui, "A preset keeps the tone and dynamics knobs, not the volume.");
+        note(ui, "The volume isn't saved with the preset.");
     }
 
     fn tab_lyrics(&mut self, ui: &mut egui::Ui) {
@@ -292,7 +291,7 @@ impl RadioApp<'_> {
             },
         }
         ui.add_space(8.0);
-        note(ui, "Lyrics: LRCLIB (lrclib.net)");
+        note(ui, "Lyrics from LRCLIB");
     }
 
     /// Scrolling lyrics: the current line in the center, the others fade out.
@@ -563,26 +562,10 @@ impl RadioApp<'_> {
         }
         #[cfg(windows)]
         if self.core.direct {
-            match self.core.direct_status() {
-                Some(st) => {
-                    note(ui, &st.text);
-                    if st.capturing {
-                        note(ui, &format!("Raw capture peak: {:.0} dBFS (before compensation)", st.raw_peak_db));
-                        let dropouts = self.core.meters.underruns.load(std::sync::atomic::Ordering::Relaxed);
-                        note(ui, &format!("Output dropouts since launch: {dropouts}"));
-                    }
-                }
-                None => note(ui, "Direct capture is off (the sound is stopped)."),
+            if let Some(status) = self.core.direct_status() {
+                note(ui, &status);
             }
-            let app = self.core.direct_app_name();
-            note(
-                ui,
-                &format!(
-                    "HzFX captures {app} directly, without a virtual cable. It lowers {app} by 60 dB \
-                     in the Windows mixer (inaudible) and compensates in the capture. Other music apps \
-                     show up in the list while they run (Refresh the list)."
-                ),
-            );
+            note(ui, "Other music apps appear in the list when they're running.");
         }
         if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
             self.core.refresh_devices();
@@ -605,7 +588,7 @@ impl RadioApp<'_> {
             }
             ui.label(egui::RichText::new("Separate settings per output").color(TEXT));
         });
-        note(ui, "Headphones and speakers each keep their own preset, EQ and headphone correction.");
+        note(ui, "Each output keeps its own preset, EQ and headphone correction.");
 
         ui.add_space(6.0);
         section_title(ui, "Auto volume");
@@ -619,8 +602,7 @@ impl RadioApp<'_> {
         });
         note(
             ui,
-            "−16 LUFS is the usual streaming level. Higher means louder and more compressed. \
-             HzFX remembers the level of each song, so the next play starts at the right volume.",
+            "The level of every song. Higher is louder and more compressed.",
         );
 
         ui.add_space(6.0);
@@ -633,15 +615,15 @@ impl RadioApp<'_> {
             ui.label(egui::RichText::new("Auto loudness").color(TEXT));
         });
         if cfg!(windows) {
-            note(ui, "At low volume, your ears lose bass and treble. HzFX brings them back based on the Windows and music app volumes.");
+            note(ui, "Adds the bass and treble your ears lose at low volume.");
             if self.core.settings.loudness {
                 let app = crate::params::app_volume().max(0.01);
                 let volume = self.core.params.system_volume_db.get() + 20.0 * app.log10();
                 let (bass, treble) = crate::dsp::RadioChain::loudness_for(volume);
-                note(ui, &format!("Volume {volume:.0} dB → bass {bass:+.1} dB, treble {treble:+.1} dB"));
+                note(ui, &format!("Right now: bass {bass:+.1} dB, treble {treble:+.1} dB"));
             }
         } else {
-            note(ui, "Windows only (the system volume can't be read here).");
+            note(ui, "Only available on Windows.");
         }
 
         ui.add_space(6.0);
@@ -652,7 +634,7 @@ impl RadioApp<'_> {
                 self.core.set_settings(s);
                 self.core.night_settings_changed();
             }
-            ui.label(egui::RichText::new("Night preset at night").color(TEXT));
+            ui.label(egui::RichText::new("Switch to the Night preset at night").color(TEXT));
         });
         ui.horizontal(|ui| {
             let mut s = self.core.settings;
@@ -665,7 +647,7 @@ impl RadioApp<'_> {
                 self.core.night_settings_changed();
             }
         });
-        note(ui, "Switches to the Night preset in this time range, then back to your preset in the morning.");
+        note(ui, "Your own preset comes back in the morning.");
 
         ui.add_space(6.0);
         section_title(ui, "Appearance");
@@ -678,7 +660,6 @@ impl RadioApp<'_> {
                 }
                 ui.label(egui::RichText::new("Blurred transparent background").color(TEXT));
             });
-            note(ui, "Windows draws this effect itself, so it costs almost nothing.");
         }
 
         if platform::SUPPORTS_TRAY {
@@ -691,15 +672,22 @@ impl RadioApp<'_> {
                 }
                 ui.label(egui::RichText::new("Launch with Windows").color(TEXT));
             });
-            note(ui, &format!(
-                "{} switches between Original and Radio. Closing the window keeps HzFX running in the system tray.",
-                platform::HOTKEY_LABEL
-            ));
+            note(ui, "HzFX keeps running in the system tray when you close the window.");
         }
 
         ui.add_space(6.0);
         section_title(ui, "Shortcuts");
-        note(ui, "Space plays or pauses, ← and → change song, O switches between Original and Radio.");
+        let mut shortcuts = vec![("Space", "Play or pause"), ("← →", "Previous or next song"), ("O", "Original or Radio")];
+        if platform::SUPPORTS_TRAY {
+            shortcuts.push((platform::HOTKEY_LABEL, "Original or Radio, from any app"));
+        }
+        egui::Grid::new("shortcuts").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+            for (keys, action) in shortcuts {
+                ui.add(egui::Label::new(egui::RichText::new(keys).color(TEXT).size(12.0)).extend());
+                note(ui, action);
+                ui.end_row();
+            }
+        });
 
         ui.add_space(6.0);
         section_title(ui, "Version");

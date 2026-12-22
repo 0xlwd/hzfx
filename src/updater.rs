@@ -193,7 +193,7 @@ mod imp {
         let json = match curl(&[API]) {
             Ok(body) => String::from_utf8_lossy(&body).into_owned(),
             Err(e) if e.contains("404") => {
-                return UpdateState::Unavailable("Release not found (private repo?).".into())
+                return UpdateState::Unavailable("Release not found.".into())
             }
             Err(e) => return UpdateState::Unavailable(e),
         };
