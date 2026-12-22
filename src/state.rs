@@ -284,7 +284,7 @@ impl Core {
     fn direct_failure(&self) -> String {
         #[cfg(windows)]
         if let Some(st) = self.direct_status() {
-            return st.text;
+            return st;
         }
         format!("{} was closed. Waiting for it to come back…", self.direct_app_name())
     }
