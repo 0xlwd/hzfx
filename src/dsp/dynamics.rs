@@ -34,6 +34,9 @@ pub fn time_coeff(sr: f32, ms: f32) -> f32 {
 /// - baisse nette par rapport au niveau du morceau (fondu de fin, passage
 ///   calme) : le gain ne monte pas. Sinon il remontait pendant les fondus et le
 ///   morceau suivant démarrait trop fort.
+///
+/// Quand le morceau a déjà été écouté, son volume moyen est connu (`set_track`) :
+/// le gain va directement à la bonne valeur et n'en bouge plus jusqu'à la fin.
 pub struct Agc {
     /// Filtres de pondération du détecteur, par canal : passe-haut 38 Hz + plateau +4 dB.
     weighting: [[Biquad; 2]; 2],
@@ -49,6 +52,18 @@ pub struct Agc {
     since_silence: u32,
     warmup: u32,
     program_coeff: f32,
+    /// Volume moyen connu du morceau, avant traitement (dB, même échelle que `level_db`).
+    known_db: Option<f32>,
+    /// Ce que les égaliseurs ajoutent au niveau avant l'AGC (dB), mesuré en continu.
+    offset_db: Option<f32>,
+    /// Échantillons restants d'approche rapide, au début d'un morceau connu.
+    quick: u32,
+    quick_len: u32,
+    quick_coeff: f32,
+    /// Échantillons depuis le dernier changement de morceau. Avant `settle_len`,
+    /// les moyennes contiennent encore le morceau précédent.
+    track_age: u32,
+    settle_len: u32,
     gain_db: f32,
     up_coeff: f32,
     down_coeff: f32,
@@ -77,6 +92,13 @@ impl Agc {
             since_silence: 0,
             warmup: (1.2 * sr) as u32,
             program_coeff: time_coeff(sr, 10_000.0),
+            known_db: None,
+            offset_db: None,
+            quick: 0,
+            quick_len: (2.0 * sr) as u32,
+            quick_coeff: time_coeff(sr, 400.0),
+            track_age: 0,
+            settle_len: (15.0 * sr) as u32,
             gain_db: 0.0,
             // Monter doucement (5 s) évite de faire remonter les fins de morceau ;
             // baisser plus vite (1,5 s) évite qu'un morceau fort arrive trop fort.
@@ -92,6 +114,31 @@ impl Agc {
 
     pub fn gain_db(&self) -> f32 {
         self.gain_db
+    }
+
+    /// Écart entre un volume en LUFS et le niveau moyen par canal mesuré ici.
+    pub const LUFS_TO_LEVEL: f32 = -2.32;
+    /// Au-delà, le volume retenu ne correspond pas à ce qui joue : on l'oublie.
+    const KNOWN_MARGIN_DB: f32 = 6.0;
+
+    /// Nouveau morceau. `lufs` : son volume moyen avant traitement, si on le connaît.
+    pub fn set_track(&mut self, lufs: Option<f32>) {
+        self.known_db = lufs.map(|v| v + Self::LUFS_TO_LEVEL);
+        self.quick = if lufs.is_some() { self.quick_len } else { 0 };
+        self.track_age = 0;
+    }
+
+    /// À appeler à chaque bloc de `dt` secondes avec le volume avant traitement :
+    /// mesure ce que les égaliseurs ajoutent.
+    pub fn track_offset(&mut self, dry_lufs: f32, dt: f32) {
+        // Les deux moyennes doivent couvrir la même musique, sans silence.
+        if self.track_age < self.settle_len || self.since_silence < self.settle_len {
+            return;
+        }
+        let level_db = 10.0 * self.mean_square.max(1e-12).log10();
+        let now = (level_db - (dry_lufs + Self::LUFS_TO_LEVEL)).clamp(-24.0, 24.0);
+        let old = self.offset_db.unwrap_or(now);
+        self.offset_db = Some(now + (-dt / 5.0).exp() * (old - now));
     }
 
     #[inline]
@@ -111,9 +158,10 @@ impl Agc {
         } else {
             self.since_silence = self.since_silence.saturating_add(1);
         }
-        let wanted = if !enabled {
-            0.0
-        } else if silent {
+        self.track_age = self.track_age.saturating_add(1);
+        let gain_for = |level_db: f32| (self.target_db - level_db).clamp(-self.max_cut_db, self.max_boost_db);
+        // Ce que l'AGC ferait sans rien savoir du morceau.
+        let measured = if silent {
             self.gain_db
         } else if self.since_silence < self.warmup || self.program_db.is_none() {
             // Reprise après un silence (ou tout premier son) : la moyenne repart
@@ -128,7 +176,7 @@ impl Agc {
             let level_db = to_db(self.mean_square);
             let program = self.program_db.unwrap_or(level_db);
             self.program_db = Some(level_db + self.program_coeff * (program - level_db));
-            let wanted = (self.target_db - level_db).clamp(-self.max_cut_db, self.max_boost_db);
+            let wanted = gain_for(level_db);
             // Le son baisse en ce moment (fondu, fin de morceau) ou reste bien
             // sous le niveau du morceau : on ne monte pas.
             let falling = to_db(self.momentary) < level_db - 2.0;
@@ -138,7 +186,21 @@ impl Agc {
                 wanted
             }
         };
-        let coeff = if wanted > self.gain_db {
+        // Morceau déjà écouté : gain fixe, même pendant une intro silencieuse.
+        let known = self.known_db.map(|v| v + self.offset_db.unwrap_or(0.0));
+        let wanted = match known {
+            _ if !enabled => 0.0,
+            Some(level) => gain_for(level),
+            None => measured,
+        };
+        // Bien plus fort que prévu : ce n'est pas le morceau annoncé.
+        if known.is_some_and(|k| self.track_age > self.settle_len && to_db(self.mean_square) > k + Self::KNOWN_MARGIN_DB) {
+            self.known_db = None;
+        }
+        let coeff = if self.quick > 0 {
+            self.quick -= 1;
+            self.quick_coeff
+        } else if wanted > self.gain_db {
             self.up_coeff
         } else {
             self.down_coeff
@@ -449,6 +511,29 @@ mod tests {
         let quiet = agc_run(&mut agc, -26.0, 60.0);
         // −18 voulu : −4 dB pour le premier, +8 dB pour le second.
         assert!((loud + 4.0).abs() < 0.5 && (quiet - 8.0).abs() < 0.7, "{loud} puis {quiet}");
+    }
+
+    #[test]
+    fn agc_goes_straight_to_the_level_of_a_known_track() {
+        let mut agc = Agc::new(48_000.0);
+        // Un sinus stéréo à −X dB RMS par canal vaut environ −X + 3 − 0,7 LUFS.
+        let lufs = |db: f32| db - Agc::LUFS_TO_LEVEL;
+        agc_run(&mut agc, -14.0, 30.0);
+        agc.set_track(Some(lufs(-26.0)));
+        let soon = agc_run(&mut agc, -26.0, 2.0);
+        assert!((soon - 8.0).abs() < 0.3, "après 2 s : {soon}");
+        // Passage calme puis fort : le gain ne bouge plus.
+        let quiet = agc_run(&mut agc, -34.0, 20.0);
+        let loud = agc_run(&mut agc, -24.0, 20.0);
+        assert!((quiet - 8.0).abs() < 0.3 && (loud - 8.0).abs() < 0.3, "{quiet} puis {loud}");
+    }
+
+    #[test]
+    fn agc_forgets_a_wrong_known_level() {
+        let mut agc = Agc::new(48_000.0);
+        agc.set_track(Some(-40.0));
+        let end = agc_run(&mut agc, -14.0, 40.0);
+        assert!((end + 4.0).abs() < 0.5, "{end}");
     }
 
     #[test]

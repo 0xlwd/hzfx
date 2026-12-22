@@ -617,7 +617,11 @@ impl RadioApp<'_> {
                 self.core.set_settings(s);
             }
         });
-        note(ui, "−16 LUFS is the usual streaming level. Higher means louder and more compressed.");
+        note(
+            ui,
+            "−16 LUFS is the usual streaming level. Higher means louder and more compressed. \
+             Radio FX remembers the level of each song, so the next play starts at the right volume.",
+        );
 
         ui.add_space(6.0);
         section_title(ui, "Loudness");
@@ -629,11 +633,12 @@ impl RadioApp<'_> {
             ui.label(egui::RichText::new("Auto loudness").color(TEXT));
         });
         if cfg!(windows) {
-            note(ui, "At low volume, your ears lose bass and treble. Radio FX brings them back based on the Windows volume.");
+            note(ui, "At low volume, your ears lose bass and treble. Radio FX brings them back based on the Windows and music app volumes.");
             if self.core.settings.loudness {
-                let volume = self.core.params.system_volume_db.get();
+                let app = crate::params::app_volume().max(0.01);
+                let volume = self.core.params.system_volume_db.get() + 20.0 * app.log10();
                 let (bass, treble) = crate::dsp::RadioChain::loudness_for(volume);
-                note(ui, &format!("Windows volume {volume:.0} dB → bass {bass:+.1} dB, treble {treble:+.1} dB"));
+                note(ui, &format!("Volume {volume:.0} dB → bass {bass:+.1} dB, treble {treble:+.1} dB"));
             }
         } else {
             note(ui, "Windows only (the system volume can't be read here).");
@@ -691,6 +696,10 @@ impl RadioApp<'_> {
                 platform::HOTKEY_LABEL
             ));
         }
+
+        ui.add_space(6.0);
+        section_title(ui, "Shortcuts");
+        note(ui, "Space plays or pauses, ← and → change song, O switches between Original and Radio.");
 
         ui.add_space(6.0);
         section_title(ui, "Version");

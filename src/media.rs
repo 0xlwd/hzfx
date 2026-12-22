@@ -404,6 +404,9 @@ mod backend {
     /// 4. un autre qui joue ;
     /// 5. celui qu'on suivait (en pause), même d'un lancement à l'autre ;
     /// 6. au tout premier lancement, celui que Windows désigne comme actuel.
+    ///
+    /// En capture directe, seule l'app capturée compte : voir `pick_only_app`.
+    ///
     /// Ce que le choix du lecteur retient d'un tour à l'autre.
     #[derive(Default)]
     struct Follow {
@@ -479,8 +482,9 @@ mod backend {
                 follow.save();
             }
             // Un identifiant appris par erreur (il « joue » mais l'app reste muette
-            // longtemps) est oublié.
-            let wrong = pick.index.filter(|&i| states[i].1 && !audible && learned.contains(&states[i].0));
+            // longtemps) est oublié. Sauf si c'est l'utilisateur qui a coupé le son.
+            let muted = crate::params::app_volume() < 0.001;
+            let wrong = pick.index.filter(|&i| states[i].1 && !audible && !muted && learned.contains(&states[i].0));
             match wrong {
                 Some(i) => {
                     let since = *follow.silent_since.get_or_insert_with(Instant::now);
