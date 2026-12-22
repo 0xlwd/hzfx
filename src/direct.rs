@@ -851,17 +851,48 @@ fn apply_levels(app: &MusicApp, line: &str, sessions: &[Session]) -> bool {
 /// Processus de secours, lancé quand Radio FX quitte alors qu'une app capturée est
 /// fermée et encore baissée (Windows garde le volume de chaque app) : attend son
 /// retour, remet ses volumes, puis s'arrête. Sans fenêtre.
+///
+/// Il ne doit jamais tourner en même temps que Radio FX : l'un remettait le volume
+/// toutes les 2 s, l'autre le baissait à nouveau, et chaque passage donnait un pic
+/// de son. Si Radio FX est revenu, c'est lui qui s'en occupe.
 pub fn restorer_main() {
     log("restorer: waiting for the music app to restore its volume");
     // SAFETY : COM initialisé pour ce thread, libéré à la fin.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let deadline = Instant::now() + Duration::from_secs(12 * 3600);
+    let started = Instant::now();
     while restore_pending() && Instant::now() < deadline {
-        restore_volumes();
-        std::thread::sleep(Duration::from_secs(2));
+        match restorer_step(crate::platform::main_instance_running(), started.elapsed()) {
+            RestorerStep::Wait => std::thread::sleep(Duration::from_millis(200)),
+            RestorerStep::Stop => {
+                log("restorer: Radio FX is running, it takes over");
+                break;
+            }
+            RestorerStep::Restore => {
+                restore_volumes();
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
     }
     log("restorer: done");
     unsafe { CoUninitialize() };
+}
+
+#[derive(Debug, PartialEq)]
+enum RestorerStep {
+    Wait,
+    Stop,
+    Restore,
+}
+
+/// Radio FX lance ce processus juste avant de quitter : pendant les premières
+/// secondes, celui qu'on voit est sûrement en train de s'arrêter.
+fn restorer_step(app_running: bool, elapsed: Duration) -> RestorerStep {
+    match app_running {
+        false => RestorerStep::Restore,
+        true if elapsed < Duration::from_secs(5) => RestorerStep::Wait,
+        true => RestorerStep::Stop,
+    }
 }
 
 /// Lance le processus de secours (voir `restorer_main`).
@@ -892,5 +923,22 @@ pub fn restore_volumes_now() {
         if ok {
             CoUninitialize();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restorer_never_fights_with_a_running_app() {
+        let at = Duration::from_secs;
+        // Mise à jour : l'ancienne version s'arrête, la nouvelle prend sa place.
+        assert_eq!(restorer_step(true, at(0)), RestorerStep::Wait);
+        assert_eq!(restorer_step(true, at(5)), RestorerStep::Stop);
+        // Radio FX relancé bien plus tard.
+        assert_eq!(restorer_step(true, at(3600)), RestorerStep::Stop);
+        // Fermé pour de bon : on remet le volume.
+        assert_eq!(restorer_step(false, at(1)), RestorerStep::Restore);
     }
 }

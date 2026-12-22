@@ -90,6 +90,20 @@ mod windows_impl {
         false
     }
 
+    /// Radio FX tourne-t-il (le vrai, pas le processus de secours) ? On regarde son
+    /// événement et pas le mutex : l'ouvrir ne peut pas empêcher l'app de démarrer.
+    pub fn main_instance_running() -> bool {
+        // SAFETY : nom UTF-16 terminé par un zéro, handle refermé aussitôt.
+        unsafe {
+            let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wide(SHOW_EVENT_NAME).as_ptr());
+            if ev.is_null() {
+                return false;
+            }
+            CloseHandle(ev);
+            true
+        }
+    }
+
     // --- Événements de l'icône, du menu et du raccourci ------------------------
     //
     // Avec la fenêtre ouverte, la boucle de la fenêtre dort tant qu'il ne lui
