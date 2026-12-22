@@ -42,7 +42,7 @@ pub struct Updater {
 /// The version kept, if we can go back to it: not the one already running.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn usable_previous(saved: &str, exe_size: u64, current: &str) -> Option<String> {
-    let commit = saved.trim();
+    let commit = saved.lines().next().unwrap_or("").trim();
     let valid = commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit());
     (valid && commit != current && exe_size >= MIN_EXE_BYTES).then(|| commit.to_string())
 }
@@ -271,6 +271,7 @@ mod imp {
         let (copy, _) = previous_paths().ok_or("No previous version.")?;
         replace_exe(&exe, &copy)?;
         crate::crashlog::log("going back to the previous version");
+        crate::config::restore_former_folder_if_needed();
         Ok(())
     }
 
@@ -303,6 +304,7 @@ mod tests {
     fn goes_back_only_to_a_complete_and_different_version() {
         let (a, b) = ("613993d0c93690e1506ddd1b0eb4da2c0d96407f", "3a529e54e6148523d9d70db88386b2a84a3858f4");
         assert_eq!(usable_previous(&format!("{a}\n"), 8_600_000, b).as_deref(), Some(a));
+        assert_eq!(usable_previous(&format!("{a}\nRadioFX\n"), 8_600_000, b).as_deref(), Some(a));
         assert_eq!(usable_previous(a, 8_600_000, a), None);
         assert_eq!(usable_previous(a, 1_000, b), None);
         assert_eq!(usable_previous("dev", 8_600_000, b), None);

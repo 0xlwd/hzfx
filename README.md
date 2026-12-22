@@ -110,10 +110,25 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - Pick the **accent color** in **Settings**.
 - **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click to switch between Original and Radio or quit.
 - Hovering the taskbar icon shows **previous / play / next** buttons under the window preview (Windows).
-- Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray.
-- Settings and chosen devices are saved in `%APPDATA%\RadioFX\config.ini` (`~/.config/radio-fx/config.ini` on Mac). The folder keeps the former name, so existing settings still work.
+- Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray. If you rename or move the exe, open it once and Windows will find it again.
+- Settings are saved in `%APPDATA%\HzFX` (`~/.config/hzfx` on Mac). See [Files on your computer](#files-on-your-computer).
 - Running the exe while it's already running just reopens the window.
-- **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button. The version you had before is kept (about 9 MB in `%APPDATA%\RadioFX`), so you can go back to it from **Settings > Version**.
+- **Updates**: at startup and every 6 hours, the app compares its commit with the `latest` release and shows an **Update** button. The version you had before is kept (about 9 MB in the settings folder), so you can go back to it from **Settings > Version**.
+
+## Files on your computer
+
+Everything is in `%APPDATA%\HzFX` (`~/.config/hzfx` on Mac). The folder was called `RadioFX` before the app changed its name; it's renamed at the first launch.
+
+| File | What it's for |
+|---|---|
+| `config.ini` | Your settings and presets |
+| `track_levels.txt` | Level of each song, for the auto volume (fingerprints, not titles) |
+| `media_ids.txt`, `media_player.txt` | Which media player belongs to which music app, and the last one followed |
+| `app_volumes.txt` | Volume to give back to the music app (direct capture) |
+| `previous.exe`, `previous.txt` | The version you had before the last update |
+| `hzfx.log` | Diagnostic log, without song titles |
+
+To remove HzFX, turn off **Launch with Windows**, quit the app, then delete the exe and this folder.
 
 ## Known limits
 
@@ -135,7 +150,7 @@ src/
 │   └── visualizer.rs  Fullscreen visualizer
 ├── audio.rs       Capture and playback (cpal / WASAPI), ring buffer, clock drift
 ├── direct.rs      Direct capture of a music app on Windows (process loopback)
-├── crashlog.rs    Diagnostic log (radio-fx.log in the settings folder)
+├── crashlog.rs    Diagnostic log (hzfx.log in the settings folder)
 ├── platform.rs    System tray, launch at startup, system volume (Windows)
 ├── config.rs      Saves the settings
 ├── params.rs      Settings, presets, lock-free shared meters (atomics)
@@ -159,7 +174,7 @@ packaging/macos/   Info.plist and .app build script
 
 The only `unsafe` blocks are system calls in `platform.rs` (single instance, tray message loop, system volume, taskbar buttons, local time), `direct.rs` (process loopback capture, Spotify's mixer levels), `crashlog.rs` (crash filter) and `media.rs` (WinRT setup), each with a comment.
 
-A diagnostic log, `radio-fx.log`, sits next to the settings: direct capture steps, the followed media player, panics and native crashes.
+A diagnostic log, `hzfx.log`, sits next to the settings: direct capture steps, the followed media player, panics and native crashes.
 
 `HZFX_DEMO=1` animates the meters without audio, which helps when working on the interface.
 

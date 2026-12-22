@@ -123,7 +123,7 @@ pub fn start(app: &'static MusicApp, mut on_audio: Box<dyn FnMut(&[f32]) + Send>
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             // A panic here stops the capture, not the app (see Cargo.toml).
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(app, &mut *on_audio, &thread_stop, &thread_status)))
-                .unwrap_or_else(|_| Err("Direct capture crashed (details in radio-fx.log).".into()));
+                .unwrap_or_else(|_| Err("Direct capture crashed (details in hzfx.log).".into()));
             restore_volumes();
             match result {
                 Ok(()) => log("capture stopped"),

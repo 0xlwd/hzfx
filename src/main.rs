@@ -63,6 +63,8 @@ fn main() {
     if !claimed {
         return;
     }
+    config::rename_former_folder();
+    platform::fix_autostart_path();
     // `--tray`: launched at Windows startup, stay in the system tray.
     let mut show = !(platform::SUPPORTS_TRAY && std::env::args().any(|a| a == "--tray"));
 

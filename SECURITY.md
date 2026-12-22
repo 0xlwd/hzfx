@@ -8,7 +8,7 @@ Only the [latest release](https://github.com/0xlwd/hzfx/releases/tag/latest) get
 
 Please don't open a public issue. Use the private form instead: [report a vulnerability](https://github.com/0xlwd/hzfx/security/advisories/new).
 
-Describe what an attacker could do and how to reproduce it. You can attach `radio-fx.log`: it doesn't contain song titles.
+Describe what an attacker could do and how to reproduce it. You can attach `hzfx.log`: it doesn't contain song titles.
 
 This is a side project maintained by one person, so there is no guaranteed response time.
 
@@ -19,7 +19,7 @@ This is a side project maintained by one person, so there is no guaranteed respo
 | GitHub | At startup and every 6 hours (Windows only) | A request for the latest release |
 | [LRCLIB](https://lrclib.net) | When lyrics are on screen (Lyrics tab or fullscreen visualizer) | The song's title and artist |
 
-There is no account, analytics or telemetry. The captured sound is processed in memory: it is never recorded or sent. Settings, logs and the remembered level of each song stay on your computer, in `%APPDATA%\RadioFX` on Windows.
+There is no account, analytics or telemetry. The captured sound is processed in memory: it is never recorded or sent. Settings, logs and the remembered level of each song stay on your computer, in `%APPDATA%\HzFX` on Windows.
 
 ## Known limits
 

@@ -1,9 +1,9 @@
 //! Saves the settings in a small `key = value` text file.
 //!
-//! Windows: %APPDATA%\RadioFX\config.ini, elsewhere: ~/.config/radio-fx/config.ini.
+//! Windows: %APPDATA%\HzFX\config.ini, elsewhere: ~/.config/hzfx/config.ini.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::params::{CrossfeedMode, CustomPreset, EqBand, FilterKind, FilterSet, Settings, Station, Tone};
 
@@ -160,24 +160,79 @@ fn path() -> Option<PathBuf> {
 
 /// Writes to a file next to it, then swaps it in at once: a power cut while writing
 /// never leaves an empty or half-written settings file.
-pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path)
 }
 
-/// Settings (and log) folder. It keeps the app's former name (Radio FX), so nobody
-/// loses their settings.
-pub fn dir() -> Option<PathBuf> {
+/// Name of the settings folder, and the one it had when the app was called Radio FX.
+const FOLDER: &str = if cfg!(windows) { "HzFX" } else { "hzfx" };
+const FORMER_FOLDER: &str = if cfg!(windows) { "RadioFX" } else { "radio-fx" };
+
+fn base() -> Option<PathBuf> {
     if cfg!(windows) {
-        let base = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(base).join("RadioFX"))
+        std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
+        std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("radio-fx"))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     }
+}
+
+/// Settings (and log) folder.
+pub fn dir() -> Option<PathBuf> {
+    base().map(|b| dir_in(&b))
+}
+
+/// The former folder is still used as long as it hasn't been renamed.
+fn dir_in(base: &Path) -> PathBuf {
+    let (new, former) = (base.join(FOLDER), base.join(FORMER_FOLDER));
+    if !new.exists() && former.exists() { former } else { new }
+}
+
+/// Renames the former folder. To call at launch, once no other version is running.
+/// If it fails (file in use), the former folder is used until the next launch.
+pub fn rename_former_folder() {
+    let Some(base) = base() else { return };
+    match rename_former_in(&base) {
+        Ok(true) => crate::crashlog::log("settings folder renamed"),
+        Ok(false) => {}
+        Err(e) => crate::crashlog::log(&format!("settings folder not renamed: {e}")),
+    }
+}
+
+fn rename_former_in(base: &Path) -> std::io::Result<bool> {
+    let (new, former) = (base.join(FOLDER), base.join(FORMER_FOLDER));
+    if new.exists() || !former.exists() {
+        return Ok(false);
+    }
+    fs::rename(&former, &new)?;
+    crate::crashlog::adopt_former_log(&new);
+    // The version kept for going back only knows the former folder: note it.
+    let note = new.join("previous.txt");
+    if let Ok(commit) = fs::read_to_string(&note) {
+        let _ = fs::write(&note, format!("{}\n{FORMER_FOLDER}\n", commit.trim()));
+    }
+    Ok(true)
+}
+
+/// Going back to a version that only knows the former folder: gives the folder its
+/// former name back, or that version would start with the default settings.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn restore_former_folder_if_needed() {
+    if let Some(base) = base()
+        && let Err(e) = restore_former_in(&base)
+    {
+        crate::crashlog::log(&format!("former settings folder not restored: {e}"));
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn restore_former_in(base: &Path) -> std::io::Result<()> {
+    let new = base.join(FOLDER);
+    let needed = fs::read_to_string(new.join("previous.txt")).is_ok_and(|t| t.lines().nth(1) == Some(FORMER_FOLDER));
+    if needed { fs::rename(&new, base.join(FORMER_FOLDER)) } else { Ok(()) }
 }
 
 impl Config {
@@ -320,6 +375,39 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_former_folder_is_renamed_once_and_given_back_when_going_back() {
+        let base = std::env::temp_dir().join(format!("hzfx-folder-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (new, former) = (base.join(FOLDER), base.join(FORMER_FOLDER));
+        fs::create_dir_all(&base).unwrap();
+        // First install: nothing to rename.
+        assert_eq!(dir_in(&base), new);
+        assert!(!rename_former_in(&base).unwrap());
+
+        fs::create_dir_all(&former).unwrap();
+        fs::write(former.join("config.ini"), "bass_db = 4").unwrap();
+        fs::write(former.join("previous.txt"), "613993d0c93690e1").unwrap();
+        assert_eq!(dir_in(&base), former);
+        assert!(rename_former_in(&base).unwrap());
+        assert_eq!(dir_in(&base), new);
+        assert!(!former.exists());
+        assert_eq!(fs::read_to_string(new.join("config.ini")).unwrap(), "bass_db = 4");
+        assert!(!rename_former_in(&base).unwrap());
+
+        // The version kept dates from before the rename: it needs its folder.
+        restore_former_in(&base).unwrap();
+        assert_eq!(dir_in(&base), former);
+        assert!(former.join("config.ini").exists());
+
+        // The next update keeps a version that knows the new folder.
+        assert!(rename_former_in(&base).unwrap());
+        fs::write(new.join("previous.txt"), "3a529e54e6148523").unwrap();
+        restore_former_in(&base).unwrap();
+        assert_eq!(dir_in(&base), new);
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn round_trip() {

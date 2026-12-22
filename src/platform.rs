@@ -41,6 +41,7 @@ mod windows_impl {
     const MUTEX_NAME: &str = "RadioFX_SingleInstance";
     const SHOW_EVENT_NAME: &str = "RadioFX_Show";
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// The app's former name: a new one would turn off "Launch with Windows".
     const RUN_VALUE: &str = "RadioFX";
 
     fn wide(s: &str) -> Vec<u16> {
@@ -605,6 +606,20 @@ mod windows_impl {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION};
 
         #[test]
+        fn the_startup_path_is_fixed_only_when_the_option_is_on() {
+            const TEST_KEY: &str = r"Software\HzFX-test";
+            let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(TEST_KEY).unwrap();
+            let _ = key.delete_value("app");
+            assert!(!fix_command(&key, "app", "new.exe").unwrap());
+            assert!(key.get_value::<String, _>("app").is_err());
+            key.set_value("app", &"old.exe").unwrap();
+            assert!(fix_command(&key, "app", "new.exe").unwrap());
+            assert_eq!(key.get_value::<String, _>("app").unwrap(), "new.exe");
+            assert!(!fix_command(&key, "app", "new.exe").unwrap());
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey(TEST_KEY);
+        }
+
+        #[test]
         fn shutdown_is_noticed_and_never_blocked() {
             static CALLS: AtomicU32 = AtomicU32::new(0);
             let hwnd = spawn_shutdown_watcher(|| {
@@ -711,12 +726,32 @@ mod windows_impl {
             .is_ok()
     }
 
+    fn autostart_command() -> std::io::Result<String> {
+        Ok(format!("\"{}\" --tray", std::env::current_exe()?.display()))
+    }
+
+    /// If the exe was renamed or moved, Windows would look for it in the old place at
+    /// startup, without any message. Does nothing if "Launch with Windows" is off.
+    pub fn fix_autostart_path() {
+        let fixed = run_key(true).and_then(|key| fix_command(&key, RUN_VALUE, &autostart_command()?));
+        if let Ok(true) = fixed {
+            crate::crashlog::log("launch with Windows: path updated");
+        }
+    }
+
+    /// Returns true if the command was there and had to be changed.
+    fn fix_command(key: &RegKey, name: &str, command: &str) -> std::io::Result<bool> {
+        match key.get_value::<String, _>(name) {
+            Ok(current) if current != command => key.set_value(name, &command).map(|_| true),
+            _ => Ok(false),
+        }
+    }
+
     pub fn set_autostart(on: bool) -> Result<(), String> {
         let key = run_key(true).map_err(|e| e.to_string())?;
         if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            key.set_value(RUN_VALUE, &format!("\"{}\" --tray", exe.display()))
-                .map_err(|e| e.to_string())
+            let command = autostart_command().map_err(|e| e.to_string())?;
+            key.set_value(RUN_VALUE, &command).map_err(|e| e.to_string())
         } else {
             match key.delete_value(RUN_VALUE) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -789,6 +824,8 @@ mod fallback {
     pub fn autostart_enabled() -> bool {
         false
     }
+
+    pub fn fix_autostart_path() {}
 
     pub fn set_autostart(_on: bool) -> Result<(), String> {
         Err("Windows only.".into())
