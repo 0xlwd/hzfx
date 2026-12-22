@@ -14,8 +14,8 @@ pub mod filters;
 pub mod resampler;
 
 use biquad::{Biquad, Coeffs};
-use dynamics::{db_to_lin, lin_to_db, time_coeff, Agc, Compressor, Limiter, OversampledClipper};
-use filters::{FilterBank, LoudnessMeter, TrackMeter};
+use dynamics::{db_to_lin, time_coeff, Agc, Compressor, Limiter, OversampledClipper};
+use filters::{FilterBank, LoudnessMeter};
 
 use crate::params::{Meters, Params, COMP_BANDS, SPECTRUM_BANDS};
 use std::sync::atomic::Ordering;
@@ -231,15 +231,8 @@ pub struct RadioChain {
     headphone: FilterBank,
     station: character::StationFilter,
     crossfeed: character::Crossfeed,
-    /// Volume de l'app capturée : annulé à l'entrée, réappliqué en sortie (lissé).
+    /// Volume de l'app capturée, réappliqué en sortie (lissé).
     app_gain: f32,
-    app_target: f32,
-    app_coeff: f32,
-    /// Dernier filet : la correction casque, le crossfeed et le volume égal
-    /// passent après le limiteur et peuvent dépasser 0 dBFS.
-    safety: Limiter,
-    track_meter: TrackMeter,
-    track_epoch: u32,
     dry_meter: LoudnessMeter,
     wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
@@ -295,11 +288,6 @@ impl RadioChain {
             station: character::StationFilter::new(sr),
             crossfeed: character::Crossfeed::new(sr),
             app_gain: 1.0,
-            app_target: 1.0,
-            app_coeff: time_coeff(sr, 15.0),
-            safety: Limiter::new(sr, 1.5, 80.0, 0.0),
-            track_meter: TrackMeter::new(sr),
-            track_epoch: 0,
             dry_meter: LoudnessMeter::new(sr),
             wet_meter: LoudnessMeter::new(sr),
             out_meter: LoudnessMeter::new(sr),
@@ -335,15 +323,6 @@ impl RadioChain {
         }
     }
 
-    /// Volume réglé dans l'app capturée (0 à 1), déjà appliqué au son qu'on reçoit.
-    /// On l'annule à l'entrée, pour que l'auto volume et la compression voient le
-    /// vrai niveau du morceau, et on le réapplique à la sortie. C'est le même gain
-    /// des deux côtés : le son entendu suit le curseur tout de suite.
-    pub fn set_app_volume(&mut self, volume: f32) {
-        // Sous 1 %, inutile de remonter un signal quasi muet : il le reste.
-        self.app_target = volume.clamp(0.01, 1.0);
-    }
-
     fn apply_snapshot(&mut self, s: Snapshot) {
         let sr = self.sr;
         for ch in &mut self.eq {
@@ -371,7 +350,7 @@ impl RadioChain {
 
     fn update_loudness(&mut self, params: &Params) {
         let (bass_db, treble_db) = if params.loudness.load(Ordering::Relaxed) {
-            Self::loudness_for(params.system_volume_db.get() + lin_to_db(self.app_target))
+            Self::loudness_for(params.system_volume_db.get())
         } else {
             (0.0, 0.0)
         };
@@ -403,15 +382,7 @@ impl RadioChain {
         self.user_eq.sync(&params.user_eq);
         self.headphone.sync(&params.headphone);
         // Cible du volume auto : LUFS → niveau moyen par canal (−3 dB + 0,691).
-        self.agc.target_db = params.agc_target_lufs.get() + Agc::LUFS_TO_LEVEL;
-        // Nouveau morceau : son volume s'il est connu, et une nouvelle mesure.
-        let (epoch, known) = params.track();
-        if epoch != self.track_epoch {
-            self.track_epoch = epoch;
-            self.agc.set_track(known);
-            self.track_meter.reset();
-        }
-        self.agc.track_offset(self.dry_meter.lufs(), dt);
+        self.agc.target_db = params.agc_target_lufs.get() - 2.32;
         // « Volume égal » : écart de volume perçu entre l'original et le traité.
         let (dry_lufs, wet_lufs) = (self.dry_meter.lufs(), self.wet_meter.lufs());
         let target_match = if params.match_loudness.load(Ordering::Relaxed) && dry_lufs > -60.0 && wet_lufs > -60.0 {
@@ -422,6 +393,7 @@ impl RadioChain {
         self.update_loudness(params);
         let station = params.station();
         let crossfeed = params.crossfeed();
+        let target_app = crate::params::app_volume();
         let target_bass_boost = params.bass_boost.get().clamp(0.0, 1.0);
         let target_brilliance = params.brilliance.get().clamp(0.0, 1.0);
         let ceiling = db_to_lin(CEILING_DB);
@@ -432,8 +404,7 @@ impl RadioChain {
         let mut spectrum = [0f32; SPECTRUM_BANDS];
 
         for frame in buf.chunks_exact_mut(2) {
-            self.app_gain = self.app_target + self.app_coeff * (self.app_gain - self.app_target);
-            let (dry_l, dry_r) = (frame[0] / self.app_gain, frame[1] / self.app_gain);
+            let (dry_l, dry_r) = (frame[0], frame[1]);
 
             let c = self.param_coeff;
             self.mix = target_mix + self.mix_coeff * (self.mix - target_mix);
@@ -445,8 +416,7 @@ impl RadioChain {
             self.brilliance = target_brilliance + c * (self.brilliance - target_brilliance);
 
             // EQ fixe, EQ perso, AGC, drive
-            let power = self.dry_meter.process(dry_l, dry_r);
-            self.track_meter.add(power);
+            self.dry_meter.process(dry_l, dry_r);
             let (l, r) = (self.eq[0].process(dry_l), self.eq[1].process(dry_r));
             let (l, r) = self.user_eq.process(l, r);
             // Bande de la station (AM, vieux poste) avant le volume auto, qui
@@ -503,8 +473,10 @@ impl RadioChain {
             // compris), puis sécurité.
             let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed);
             let (out_l, out_r) = self.headphone.process(out_l, out_r);
-            let (out_l, out_r) = self.safety.process(out_l, out_r);
+            // Curseur de volume de l'app capturée (voir params::app_volume).
+            self.app_gain = target_app + self.match_coeff * (self.app_gain - target_app);
             let (out_l, out_r) = (out_l * self.app_gain, out_r * self.app_gain);
+            let (out_l, out_r) = (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0));
             self.out_meter.process(out_l, out_r);
             frame[0] = out_l;
             frame[1] = out_r;
@@ -524,10 +496,6 @@ impl RadioChain {
             m.set(m.get().max(v));
         }
         meters.agc_gain_db.set(self.agc.gain_db());
-        let (lufs, secs) = self.track_meter.result();
-        meters.track_lufs.set(lufs);
-        meters.track_secs.set(secs);
-        meters.track_epoch.store(self.track_epoch, Ordering::Release);
         meters.out_lufs.set(self.out_meter.lufs());
         meters.match_gain_db.set(dynamics::lin_to_db(self.match_gain));
         meters.loudness_bass_db.set(dynamics::lin_to_db(1.0 + self.loudness_bass));
@@ -699,7 +667,7 @@ mod tests {
         // On compare le volume perçu (LUFS), ce que la compensation égalise.
         let loudness = |b: &[f32]| {
             let mut m = LoudnessMeter::new(48_000.0);
-            b.chunks(2).for_each(|f| { m.process(f[0], f[1]); });
+            b.chunks(2).for_each(|f| m.process(f[0], f[1]));
             m.lufs()
         };
         let diff = loudness(&buf) - loudness(&input);
@@ -769,73 +737,7 @@ mod tests {
         let input = sine(48_000.0, 440.0, 0.3, 4_800);
         let mut buf = input.clone();
         chain.process_interleaved(&mut buf, &params, &meters);
-        // Identique, au retard du dernier limiteur près.
-        let late = chain.safety.latency() * 2;
-        assert!(buf[late..].iter().zip(&input).all(|(a, b)| (a - b).abs() < 1e-6));
-    }
-
-    #[test]
-    fn app_volume_slider_acts_at_once_and_auto_volume_ignores_it() {
-        let params = Params::default();
-        let meters = Meters::default();
-        let mut chain = RadioChain::new(48_000);
-        // Le son reçu est déjà au volume `v` ; on renvoie le niveau de sortie.
-        let mut run = |v: f32, secs: f32| {
-            chain.set_app_volume(v);
-            let mut last = Vec::new();
-            for _ in 0..(secs * 100.0) as usize {
-                last = sine(48_000.0, 500.0, 0.2 * v, 480);
-                chain.process_interleaved(&mut last, &params, &meters);
-            }
-            (rms(&last), meters.agc_gain_db.get())
-        };
-        let (full, agc) = run(1.0, 30.0);
-        let (soon, _) = run(0.2, 0.1);
-        let (later, agc_low) = run(0.2, 10.0);
-        assert!((soon / full - 0.2).abs() < 0.02 && (later / full - 0.2).abs() < 0.02, "{} puis {}", soon / full, later / full);
-        assert!((agc - agc_low).abs() < 0.3, "auto volume : {agc} puis {agc_low}");
-        let (back, _) = run(1.0, 0.1);
-        assert!((back / full - 1.0).abs() < 0.1, "remonté : {}", back / full);
-    }
-
-    #[test]
-    fn nothing_clips_after_the_limiter() {
-        use crate::params::{CrossfeedMode, EqBand, FilterKind, FilterSet};
-        let params = Params::default();
-        params.drive_db.set(12.0);
-        params.clip.set(1.0);
-        params.crossfeed.store(CrossfeedMode::Speakers.index(), Ordering::Relaxed);
-        params.headphone.set(FilterSet {
-            enabled: true,
-            preamp_db: 0.0,
-            bands: vec![EqBand { kind: FilterKind::Peak, freq: 100.0, gain_db: 6.0, q: 1.0 }],
-        });
-        let meters = Meters::default();
-        let mut chain = RadioChain::new(48_000);
-        let mut buf = sine(48_000.0, 100.0, 1.0, 48_000 * 2);
-        chain.process_interleaved(&mut buf, &params, &meters);
-        let tail = &buf[96_000..];
-        let flat = tail.chunks(2).filter(|f| f[0].abs() > 0.9999).count() as f32 / (tail.len() / 2) as f32;
-        assert!(tail.iter().all(|v| v.abs() <= 1.0) && flat < 0.02, "{:.1} % écrêtés", flat * 100.0);
-    }
-
-    #[test]
-    fn track_meter_measures_the_original_and_restarts_with_each_track() {
-        let params = Params::default();
-        let meters = Meters::default();
-        let mut chain = RadioChain::new(48_000);
-        let mut run = |amp: f32| {
-            for _ in 0..1_000 {
-                let mut b = sine(48_000.0, 1_000.0, amp, 480);
-                chain.process_interleaved(&mut b, &params, &meters);
-            }
-            (meters.track_epoch.load(Ordering::Acquire), meters.track_lufs.get(), meters.track_secs.get())
-        };
-        let (_, loud, secs) = run(0.5);
-        params.set_track(None);
-        let (epoch, soft, _) = run(0.05);
-        assert!((secs - 10.0).abs() < 0.5 && epoch == 1, "{secs} s, morceau {epoch}");
-        assert!((loud - soft - 20.0).abs() < 0.2, "{loud} puis {soft}");
+        assert!(buf.iter().zip(&input).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 }
 

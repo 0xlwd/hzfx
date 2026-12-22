@@ -6,10 +6,9 @@ pub use crate::dsp::character::{CrossfeedMode, Station};
 use std::sync::{Mutex, MutexGuard};
 
 /// Volume réglé dans l'app capturée (curseur de Spotify), de 0 à 1.
-/// Le traitement l'annule à l'entrée et le réapplique tout à la fin (voir
-/// `RadioChain::set_app_volume`) : l'auto volume voit le vrai niveau du morceau,
-/// et le curseur de Spotify reste un simple bouton de volume. 1 hors capture
-/// directe.
+/// La capture directe l'annule à l'entrée et le traitement le réapplique tout
+/// à la fin : l'auto volume voit le vrai niveau du morceau, et le curseur de
+/// Spotify reste un simple bouton de volume. 1 hors capture directe.
 static APP_VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -321,10 +320,6 @@ pub struct Params {
     pub crossfeed: AtomicU8,
     /// Volume du système (dB, 0 = maximum), lu en tâche de fond sur Windows.
     pub system_volume_db: AtomicF32,
-    /// Volume moyen connu du morceau en cours (LUFS ; NaN = jamais écouté).
-    track_lufs: AtomicF32,
-    /// Change à chaque nouveau morceau.
-    track_epoch: AtomicU32,
     pub user_eq: SharedFilters,
     pub headphone: SharedFilters,
 }
@@ -349,8 +344,6 @@ impl Params {
             station: AtomicU8::new(0),
             crossfeed: AtomicU8::new(0),
             system_volume_db: AtomicF32::default(),
-            track_lufs: AtomicF32::new(f32::NAN),
-            track_epoch: AtomicU32::new(0),
             user_eq: SharedFilters::new(FilterSet::default_user_eq()),
             headphone: SharedFilters::new(FilterSet::default()),
         };
@@ -375,18 +368,6 @@ impl Params {
         self.loudness.store(s.loudness, Ordering::Relaxed);
         self.station.store(s.station.index() as u8, Ordering::Relaxed);
         self.crossfeed.store(s.crossfeed.index(), Ordering::Relaxed);
-    }
-
-    /// Nouveau morceau, avec son volume moyen s'il a déjà été écouté.
-    pub fn set_track(&self, lufs: Option<f32>) {
-        self.track_lufs.set(lufs.unwrap_or(f32::NAN));
-        self.track_epoch.fetch_add(1, Ordering::Release);
-    }
-
-    /// (numéro du morceau, volume moyen connu).
-    pub fn track(&self) -> (u32, Option<f32>) {
-        let epoch = self.track_epoch.load(Ordering::Acquire);
-        (epoch, Some(self.track_lufs.get()).filter(|v| v.is_finite()))
     }
 
     pub fn crossfeed(&self) -> CrossfeedMode {
@@ -421,11 +402,6 @@ pub struct Meters {
     pub loudness_bass_db: AtomicF32,
     /// Niveau crête de chaque bande de l'analyseur (linéaire).
     pub spectrum: [AtomicF32; SPECTRUM_BANDS],
-    /// Mesure du morceau en cours : son numéro (`Params::track`), son volume moyen
-    /// avant traitement (LUFS) et la durée mesurée (s).
-    pub track_epoch: AtomicU32,
-    pub track_lufs: AtomicF32,
-    pub track_secs: AtomicF32,
     /// Nombre de trous dans le flux (sortie plus rapide que l'entrée).
     pub underruns: AtomicU32,
 }

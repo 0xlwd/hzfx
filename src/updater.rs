@@ -29,10 +29,6 @@ pub enum UpdateState {
     Failed(String),
 }
 
-/// L'app reste souvent ouverte des jours dans la zone de notification.
-#[cfg(windows)]
-const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
-
 pub struct Updater {
     state: Arc<Mutex<UpdateState>>,
 }
@@ -49,20 +45,8 @@ impl Updater {
             imp::cleanup_old_exe();
             let s = state.clone();
             let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-                loop {
-                    let result = imp::check();
-                    {
-                        let mut state = s.lock().unwrap_or_else(|e| e.into_inner());
-                        // Une installation en cours ou finie n'est pas à recommencer.
-                        let busy = matches!(*state, UpdateState::Downloading | UpdateState::Installed);
-                        // Hors ligne au moment du contrôle : on garde ce qu'on savait.
-                        let lost = matches!((&*state, &result), (UpdateState::Available { .. }, UpdateState::Unavailable(_)));
-                        if !busy && !lost {
-                            *state = result;
-                        }
-                    }
-                    std::thread::sleep(CHECK_EVERY);
-                }
+                let result = imp::check();
+                *s.lock().unwrap_or_else(|e| e.into_inner()) = result;
             });
         }
         #[cfg(not(windows))]

@@ -101,67 +101,18 @@ impl LoudnessMeter {
         Self { weighting: [k; 2], mean_square: [0.0; 2], coeff: time_coeff(sr, 3_000.0) }
     }
 
-    /// Renvoie la puissance pondérée de la frame (somme des deux canaux).
     #[inline]
-    pub fn process(&mut self, l: f32, r: f32) -> f32 {
-        let mut power = 0.0;
+    pub fn process(&mut self, l: f32, r: f32) {
         for (ch, x) in [l, r].into_iter().enumerate() {
             let y = self.weighting[ch][0].process(x);
             let y = self.weighting[ch][1].process(y);
             self.mean_square[ch] = y * y + self.coeff * (self.mean_square[ch] - y * y);
-            power += y * y;
         }
-        power
     }
 
     /// Volume en LUFS (−0,691 + 10·log10 de la somme des canaux).
     pub fn lufs(&self) -> f32 {
         -0.691 + 10.0 * (self.mean_square[0] + self.mean_square[1]).max(1e-12).log10()
-    }
-}
-
-/// Volume moyen d'un morceau depuis son début (LUFS), sans compter les silences.
-pub struct TrackMeter {
-    block: f64,
-    block_len: u32,
-    filled: u32,
-    sum: f64,
-    blocks: u32,
-}
-
-impl TrackMeter {
-    const BLOCK_S: f32 = 0.4;
-    /// Sous ce niveau, un bloc est un silence.
-    const GATE_LUFS: f64 = -50.0;
-
-    pub fn new(sr: f32) -> Self {
-        Self { block: 0.0, block_len: (Self::BLOCK_S * sr) as u32, filled: 0, sum: 0.0, blocks: 0 }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self { block_len: self.block_len, block: 0.0, filled: 0, sum: 0.0, blocks: 0 };
-    }
-
-    /// `power` : ce que renvoie `LoudnessMeter::process`.
-    #[inline]
-    pub fn add(&mut self, power: f32) {
-        self.block += power as f64;
-        self.filled += 1;
-        if self.filled == self.block_len {
-            let mean = self.block / self.block_len as f64;
-            if -0.691 + 10.0 * mean.max(1e-12).log10() > Self::GATE_LUFS {
-                self.sum += mean;
-                self.blocks += 1;
-            }
-            self.block = 0.0;
-            self.filled = 0;
-        }
-    }
-
-    /// (volume moyen en LUFS, secondes de musique mesurées).
-    pub fn result(&self) -> (f32, f32) {
-        let mean = self.sum / self.blocks.max(1) as f64;
-        ((-0.691 + 10.0 * mean.max(1e-12).log10()) as f32, self.blocks as f32 * Self::BLOCK_S)
     }
 }
 

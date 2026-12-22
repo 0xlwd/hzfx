@@ -10,7 +10,6 @@ use crate::config::{Config, OutputProfile};
 use crate::media::Media;
 use crate::params::{CustomPreset, FilterSet, Meters, Params, Settings, Tone, NIGHT_PRESET, PRESETS};
 use crate::platform::{self, Platform};
-use crate::tracks::{track_key, TrackLevels};
 use crate::updater::Updater;
 
 /// Délai entre le dernier changement de réglage et l'écriture sur disque.
@@ -73,9 +72,6 @@ pub struct Core {
     pub direct_choices: Vec<(&'static str, &'static str)>,
     #[cfg_attr(not(windows), allow(dead_code))]
     restore_check: Instant,
-    /// Volume retenu de chaque morceau, et morceau en cours (empreinte).
-    levels: TrackLevels,
-    track: Option<u64>,
     saved: Config,
     dirty_since: Option<Instant>,
 }
@@ -124,8 +120,6 @@ impl Core {
             direct_app: saved.direct_app.clone(),
             direct_choices: Vec::new(),
             restore_check: Instant::now(),
-            levels: TrackLevels::load(),
-            track: None,
             saved,
             dirty_since: None,
         };
@@ -207,17 +201,6 @@ impl Core {
             .or_else(|| find(&self.outputs, &default_out))
             .or_else(|| self.outputs.iter().position(|d| !is_cable(&d.name)));
 
-        // Casque débranché : une autre sortie prend le relais. Avec les réglages
-        // par sortie, elle ne doit pas garder ceux du casque.
-        if self.per_output
-            && let (Some(old), Some(new)) = (want_out, self.current_output_name())
-            && old != new
-        {
-            crate::crashlog::log("output changed: switching to its own settings");
-            self.store_profile(old);
-            self.load_profile();
-        }
-
         self.status = if self.sel_in.is_none() && !self.direct {
             if cfg!(target_os = "macos") {
                 "BlackHole not found. Install BlackHole 2ch (see the README).".into()
@@ -246,7 +229,6 @@ impl Core {
                 crate::crashlog::log(&format!("engine started ({} -> {} Hz)", engine.in_rate, engine.out_rate));
                 self.status = String::new();
                 self.engine = Some(engine);
-                self.reconnect_at = None;
             }
             Err(e) => {
                 crate::crashlog::log(&format!("engine failed: {e}"));
@@ -263,63 +245,21 @@ impl Core {
 
     /// Arrête le moteur si un périphérique a disparu, et prévoit une reconnexion.
     pub fn check_engine(&mut self) {
-        let Some(engine) = &self.engine else { return };
-        let output_lost = engine.output_failed.load(Ordering::Relaxed);
-        if output_lost || engine.failed.load(Ordering::Relaxed) {
-            self.status = if output_lost {
-                let name = self.current_output_name().unwrap_or_else(|| "The output".into());
-                format!("{name} was disconnected. Reconnecting…")
-            } else if self.direct {
-                self.direct_failure()
+        if self.engine.as_ref().is_some_and(|e| e.failed.load(Ordering::Relaxed)) {
+            // En capture directe, la raison est presque toujours l'app fermée.
+            self.status = if self.direct {
+                format!("{} was closed. Waiting for it to come back…", self.direct_app_name())
             } else {
-                "Input lost, reconnecting…".into()
+                "Device lost, reconnecting…".into()
             };
-            crate::crashlog::log(&format!("engine stopped: {}", self.status));
             self.engine = None;
             self.reconnect_at = Some(Instant::now() + Duration::from_secs(2));
-        }
-    }
-
-    /// Pourquoi la capture directe s'est arrêtée (presque toujours : app fermée).
-    fn direct_failure(&self) -> String {
-        #[cfg(windows)]
-        if let Some(st) = self.direct_status() {
-            return st.text;
-        }
-        format!("{} was closed. Waiting for it to come back…", self.direct_app_name())
-    }
-
-    /// Retient le volume du morceau qui se termine.
-    pub fn finish_track(&mut self) {
-        let Some(key) = self.track.take() else { return };
-        // La mesure doit être celle de ce morceau, pas du précédent.
-        if self.meters.track_epoch.load(Ordering::Acquire) == self.params.track().0 {
-            self.levels.remember(key, self.meters.track_lufs.get(), self.meters.track_secs.get());
-        }
-    }
-
-    /// Suit les changements de morceau, pour l'auto volume. En capture directe
-    /// seulement : avec le câble, le lecteur affiché n'est pas toujours ce qu'on entend.
-    fn follow_track(&mut self) {
-        let now = self.media.with(|np| np.map(|n| track_key(&n.title, &n.artist)));
-        // Rien à l'écran (app fermée, lecture qui charge) : on garde le morceau.
-        let Some(key) = now.filter(|_| self.direct) else {
-            if !self.direct && self.track.take().is_some() {
-                self.params.set_track(None);
-            }
-            return;
-        };
-        if self.track != Some(key) {
-            self.finish_track();
-            self.params.set_track(self.levels.get(key));
-            self.track = Some(key);
         }
     }
 
     /// À appeler régulièrement (UI ou zone de notification).
     pub fn tick(&mut self) {
         self.check_engine();
-        self.follow_track();
         let now = Instant::now();
         if self.reconnect_at.is_some_and(|at| now >= at) {
             self.refresh_devices();
@@ -444,10 +384,8 @@ impl Core {
     /// Change de sortie ; avec les réglages par sortie, range ceux de l'ancienne
     /// et reprend ceux de la nouvelle.
     pub fn switch_output(&mut self, index: usize) {
-        if self.per_output
-            && let Some(old) = self.current_output_name()
-        {
-            self.store_profile(old);
+        if self.per_output {
+            self.store_profile();
         }
         self.sel_out = Some(index);
         if self.per_output {
@@ -456,8 +394,8 @@ impl Core {
         self.start();
     }
 
-    /// Range les réglages actuels comme ceux de la sortie `output`.
-    fn store_profile(&mut self, output: String) {
+    fn store_profile(&mut self) {
+        let Some(output) = self.current_output_name() else { return };
         let profile = OutputProfile {
             output: output.clone(),
             tone: self.settings.tone(),
@@ -481,13 +419,6 @@ impl Core {
             self.set_settings(s);
             self.set_user_eq(p.user_eq);
             self.set_headphone(p.headphone, p.headphone_source);
-        } else if self.headphone.enabled && !self.headphone.bands.is_empty() {
-            // Première fois sur cette sortie : la correction d'un casque n'a pas de
-            // sens ailleurs. Elle reste importée, il suffit de la réactiver.
-            let mut set = self.headphone.clone();
-            set.enabled = false;
-            let source = self.headphone_source.clone();
-            self.set_headphone(set, source);
         }
     }
 

@@ -62,60 +62,6 @@ pub enum Input<'a> {
     App(&'static crate::direct::MusicApp),
 }
 
-/// Lecture du tampon vers la sortie. Si le son manque (app qui se ferme, PC
-/// chargé), on s'arrête en douceur et on attend que le tampon se remplisse avant
-/// de repartir : une seule coupure courte, au lieu d'un clic à chaque bloc.
-struct OutputFeed {
-    /// On attend que le tampon se remplisse.
-    filling: bool,
-    /// Volume de reprise (0 à 1), qui monte en quelques millisecondes.
-    fade: f32,
-    fade_step: f32,
-    /// Dernière frame jouée : elle s'éteint au lieu de s'arrêter net.
-    last: [f32; 2],
-    decay: f32,
-}
-
-impl OutputFeed {
-    fn new(rate: u32) -> Self {
-        Self {
-            filling: false,
-            fade: 1.0,
-            fade_step: 1.0 / (0.005 * rate as f32),
-            last: [0.0; 2],
-            decay: (-1.0 / (0.001 * rate as f32)).exp(),
-        }
-    }
-
-    /// Remplit `buf` (stéréo entrelacé). Renvoie true si le son vient de manquer.
-    fn fill(&mut self, consumer: &mut impl Consumer<Item = f32>, buf: &mut [f32], target: usize) -> bool {
-        // Toujours un nombre pair : lire une moitié de frame inverserait la gauche
-        // et la droite pour toute la suite.
-        let available = consumer.occupied_len() & !1;
-        if self.filling && available >= target.max(buf.len()) {
-            self.filling = false;
-            self.fade = 0.0;
-        }
-        let want = if self.filling { 0 } else { available.min(buf.len()) };
-        let read = consumer.pop_slice(&mut buf[..want]);
-        for f in buf[..read].chunks_exact_mut(2) {
-            if self.fade < 1.0 {
-                self.fade = (self.fade + self.fade_step).min(1.0);
-                f[0] *= self.fade;
-                f[1] *= self.fade;
-            }
-            self.last = [f[0], f[1]];
-        }
-        for f in buf[read..].chunks_exact_mut(2) {
-            self.last = self.last.map(|v| v * self.decay);
-            f.copy_from_slice(&self.last);
-        }
-        let missed = !self.filling && read < buf.len();
-        self.filling |= missed;
-        missed
-    }
-}
-
 /// Moteur audio en marche. Le son s'arrête quand on le drop.
 pub struct Engine {
     // Ordre de destruction : la capture s'arrête avant la sortie.
@@ -125,10 +71,8 @@ pub struct Engine {
     _output: Stream,
     pub in_rate: u32,
     pub out_rate: u32,
-    /// Passe à true si l'entrée s'arrête (câble débranché, app fermée).
+    /// Passe à true si un périphérique est débranché ou change de format.
     pub failed: Arc<AtomicBool>,
-    /// Passe à true si la sortie est débranchée ou change de format.
-    pub output_failed: Arc<AtomicBool>,
 }
 
 /// Configuration f32 stéréo (ou plus) : celle par défaut si possible, sinon la
@@ -205,7 +149,6 @@ pub fn start(
                 dst[0] = src[0];
                 dst[1] = if in_channels > 1 { src[1] } else { src[0] };
             }
-            chain.set_app_volume(crate::params::app_volume());
             chain.process_interleaved(buf, &params, &in_meters);
 
             // Trop plein → on augmente un peu le pas (moins de frames produites),
@@ -215,11 +158,9 @@ pub fn start(
             resampler.set_correction(fill_error * 0.002);
 
             resampler.process(buf, |l, r| {
-                // Tampon plein : la frame est perdue, mais toujours gauche et droite
-                // ensemble. Un seul envoi, pour que la sortie ne lise pas entre les deux.
-                if producer.vacant_len() >= 2 {
-                    producer.push_slice(&[l, r]);
-                }
+                // Si le tampon est plein, la frame est perdue : rien de mieux à faire.
+                let _ = producer.try_push(l);
+                let _ = producer.try_push(r);
             });
         }
     };
@@ -227,7 +168,6 @@ pub fn start(
     // --- Sortie : ring buffer → canaux de sortie.
     let mut out_scratch = vec![0f32; SCRATCH_FRAMES * 2];
     let out_meters = meters;
-    let mut feed = OutputFeed::new(out_rate);
     let on_output = move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
         let available = consumer.occupied_len();
         if available > max {
@@ -236,7 +176,9 @@ pub fn start(
         for block in data.chunks_mut(SCRATCH_FRAMES * out_channels) {
             let frames = block.len() / out_channels;
             let buf = &mut out_scratch[..frames * 2];
-            if feed.fill(&mut consumer, buf, target) {
+            let read = consumer.pop_slice(buf);
+            if read < buf.len() {
+                buf[read..].fill(0.0);
                 out_meters.underruns.fetch_add(1, Ordering::Relaxed);
             }
             for (dst, src) in block.chunks_exact_mut(out_channels).zip(buf.chunks_exact(2)) {
@@ -273,8 +215,7 @@ pub fn start(
         _ => return Err("Input not available.".into()),
     }
 
-    let output_failed = Arc::new(AtomicBool::new(false));
-    let out_failed = output_failed.clone();
+    let out_failed = failed.clone();
     let output_stream = output
         .build_output_stream(
             out_config,
@@ -300,56 +241,5 @@ pub fn start(
         in_rate,
         out_rate,
         failed,
-        output_failed,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_gap_is_one_short_smooth_stop() {
-        let (mut tx, mut rx) = HeapRb::<f32>::new(20_000).split();
-        let mut feed = OutputFeed::new(48_000);
-        let target = 2_880;
-        let mut out = Vec::new();
-        let mut gaps = 0;
-        let mut phase = 0;
-        // Entrée : 480 frames par tour, sauf une panne de 5 tours, puis reprise.
-        tx.push_iter(std::iter::repeat_n(0.0, target));
-        for turn in 0..60 {
-            if !(20..25).contains(&turn) {
-                for _ in 0..480 {
-                    let v = (phase as f32 * 0.03).sin() * 0.5;
-                    tx.push_slice(&[v, -v]);
-                    phase += 1;
-                }
-            }
-            let mut buf = [0.0; 960];
-            gaps += feed.fill(&mut rx, &mut buf, target) as u32;
-            out.extend(buf);
-        }
-        assert_eq!(gaps, 1);
-        // Gauche et droite jamais échangées ni décalées.
-        assert!(out.chunks(2).all(|f| f[0] == -f[1]));
-        // Aucun saut : une sinusoïde à cette fréquence bouge de 0,015 au plus.
-        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
-        let jump = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-        assert!(jump < 0.03, "saut de {jump}");
-    }
-
-    #[test]
-    fn an_odd_count_never_swaps_channels() {
-        let (mut tx, mut rx) = HeapRb::<f32>::new(100).split();
-        let mut feed = OutputFeed::new(48_000);
-        // La gauche de la 3e frame est arrivée, pas encore la droite.
-        tx.push_slice(&[1.0, -1.0, 1.0, -1.0, 1.0]);
-        let mut buf = [0.0; 8];
-        feed.fill(&mut rx, &mut buf, 2);
-        tx.push_slice(&[-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0]);
-        let mut buf = [0.0; 8];
-        feed.fill(&mut rx, &mut buf, 2);
-        assert!(buf.chunks(2).all(|f| f[0] > 0.0 && f[1] < 0.0), "{buf:?}");
-    }
 }
