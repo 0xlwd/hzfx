@@ -60,6 +60,8 @@ impl NowPlaying {
 
 #[derive(Clone)]
 pub enum LyricsState {
+    /// Pas encore demandées : rien n'est envoyé tant que personne ne les affiche.
+    Idle,
     Loading,
     NotFound,
     Found(Arc<Lyrics>),
@@ -77,6 +79,32 @@ pub struct Media {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Renvoie les paroles connues, ou lance une seule recherche par morceau.
+fn lyrics_or_fetch(
+    state: &Mutex<Option<NowPlaying>>,
+    lyrics: &SharedLyrics,
+    version: u64,
+    fetch: impl FnOnce(&str, &str, Option<f32>) -> Option<Lyrics> + Send + 'static,
+) -> LyricsState {
+    let track = lock(state).as_ref().filter(|n| n.version == version).map(|n| (n.title.clone(), n.artist.clone(), n.duration_s));
+    let mut guard = lock(lyrics);
+    if guard.0 != version {
+        return LyricsState::Loading;
+    }
+    let (LyricsState::Idle, Some((title, artist, duration))) = (&guard.1, track) else { return guard.1.clone() };
+    guard.1 = LyricsState::Loading;
+    let shared = lyrics.clone();
+    let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
+        let found = fetch(&title, &artist, duration);
+        let mut guard = lock(&shared);
+        // Le morceau a pu changer pendant la recherche.
+        if guard.0 == version {
+            guard.1 = found.map_or(LyricsState::NotFound, |l| LyricsState::Found(Arc::new(l)));
+        }
+    });
+    LyricsState::Loading
 }
 
 impl Media {
@@ -99,14 +127,10 @@ impl Media {
         f(lock(&self.state).as_ref())
     }
 
-    /// Paroles du morceau `version`, si elles sont prêtes.
+    /// Paroles du morceau `version`. À n'appeler que pour les afficher : la première
+    /// demande envoie le titre et l'artiste à LRCLIB.
     pub fn lyrics_for(&self, version: u64) -> LyricsState {
-        let guard = lock(&self.lyrics);
-        if guard.0 == version {
-            guard.1.clone()
-        } else {
-            LyricsState::Loading
-        }
+        lyrics_or_fetch(&self.state, &self.lyrics, version, lyrics::fetch)
     }
 
     pub fn send(&self, cmd: MediaCommand) {
@@ -183,13 +207,12 @@ struct Tracker {
     version: u64,
     art: Option<Arc<Artwork>>,
     art_tries: u32,
-    fetch_lyrics: bool,
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Tracker {
     fn new(state: Arc<Mutex<Option<NowPlaying>>>, lyrics: SharedLyrics) -> Self {
-        Self { state, lyrics, last_key: String::new(), version: 0, art: None, art_tries: 0, fetch_lyrics: true }
+        Self { state, lyrics, last_key: String::new(), version: 0, art: None, art_tries: 0 }
     }
 
     /// `load_art` n'est appelé que si la pochette manque encore.
@@ -201,7 +224,7 @@ impl Tracker {
                 self.version += 1;
                 self.art = None;
                 self.art_tries = 0;
-                self.start_lyrics_fetch(&r);
+                *lock(&self.lyrics) = (self.version, LyricsState::Idle);
             }
             // La pochette arrive parfois un peu après le titre : quelques essais.
             if self.art.is_none() && self.art_tries < 6 {
@@ -223,24 +246,6 @@ impl Tracker {
             self.last_key.clear();
         }
         *lock(&self.state) = next;
-    }
-
-    fn start_lyrics_fetch(&self, r: &RawTrack) {
-        let version = self.version;
-        *lock(&self.lyrics) = (version, LyricsState::Loading);
-        if !self.fetch_lyrics {
-            return;
-        }
-        let shared = self.lyrics.clone();
-        let (title, artist, duration) = (r.title.clone(), r.artist.clone(), r.duration_s);
-        let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
-            let found = lyrics::fetch(&title, &artist, duration);
-            let mut guard = lock(&shared);
-            // Le morceau a pu changer pendant la recherche.
-            if guard.0 == version {
-                guard.1 = found.map_or(LyricsState::NotFound, |l| LyricsState::Found(Arc::new(l)));
-            }
-        });
     }
 }
 
@@ -607,7 +612,7 @@ mod backend {
             }
         };
         let mut last_app = String::new();
-        let mut last_seen = String::new();
+        let mut last_seen: Option<(u64, bool)> = None;
         let mut follow = Follow::load();
         let mut remembered = remembered_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -634,13 +639,16 @@ mod backend {
                 Some((r, t)) => (Some(r), t),
                 None => (None, None),
             };
-            // Diagnostic : ce que Windows renvoie, à chaque changement.
-            let seen = raw.as_ref().map_or_else(
-                || "nothing".to_string(),
-                |r| format!("\"{}\" by \"{}\", playing {}", r.title, r.artist, r.playing),
-            );
+            // Diagnostic : ce que Windows renvoie, à chaque changement. Jamais le titre :
+            // le journal peut être joint à un signalement public.
+            let seen = raw.as_ref().map(|r| (crate::tracks::track_key(&r.title, &r.artist), r.playing));
             if seen != last_seen {
-                crate::crashlog::log(&format!("media: read {seen}"));
+                let what = match (seen, last_seen) {
+                    (None, _) => "nothing".to_string(),
+                    (Some((key, playing)), Some((old, _))) if key == old => format!("same song, playing {playing}"),
+                    (Some((_, playing)), _) => format!("new song, playing {playing}"),
+                };
+                crate::crashlog::log(&format!("media: read {what}"));
                 last_seen = seen;
             }
             tracker.update(raw, || thumb.and_then(|t| load_artwork(&t).ok().flatten()));
@@ -776,12 +784,39 @@ mod tests {
         let state = Arc::new(Mutex::new(None));
         let lyrics = Arc::new(Mutex::new((0, LyricsState::NotFound)));
         let mut t = Tracker::new(state.clone(), lyrics);
-        t.fetch_lyrics = false;
         let raw = |title: &str| RawTrack { title: title.into(), artist: "A".into(), playing: true, position_s: 1.0, duration_s: None };
         t.update(Some(raw("Un")), || None);
         t.update(Some(raw("Un")), || None);
         assert_eq!(state.lock().unwrap().as_ref().unwrap().version, 1);
         t.update(Some(raw("Deux")), || None);
         assert_eq!(state.lock().unwrap().as_ref().unwrap().version, 2);
+    }
+
+    #[test]
+    fn lyrics_are_fetched_only_when_shown_and_once_per_song() {
+        use std::sync::atomic::AtomicU32;
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let state = Arc::new(Mutex::new(None));
+        let lyrics: SharedLyrics = Arc::new(Mutex::new((0, LyricsState::NotFound)));
+        let mut t = Tracker::new(state.clone(), lyrics.clone());
+        let raw = |title: &str| RawTrack { title: title.into(), artist: "A".into(), playing: true, position_s: 1.0, duration_s: None };
+        let fetch = |title: &str, _: &str, _: Option<f32>| {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Some(Lyrics::Plain(vec![title.into()]))
+        };
+        // Personne n'affiche les paroles : rien ne part.
+        t.update(Some(raw("Un")), || None);
+        t.update(Some(raw("Deux")), || None);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        // Affichées : une seule recherche, même demandée à chaque image.
+        for _ in 0..200 {
+            if let LyricsState::Found(l) = lyrics_or_fetch(&state, &lyrics, 2, fetch) {
+                assert!(matches!(&*l, Lyrics::Plain(s) if s[0] == "Deux"));
+                assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("paroles jamais arrivées");
     }
 }

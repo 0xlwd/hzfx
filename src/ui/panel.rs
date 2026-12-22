@@ -276,7 +276,7 @@ impl RadioApp<'_> {
             return;
         };
         match self.core.media.lyrics_for(version) {
-            LyricsState::Loading => {
+            LyricsState::Idle | LyricsState::Loading => {
                 let dots = ".".repeat(1 + (self.time * 3.0) as usize % 3);
                 note(ui, &format!("Looking for lyrics{dots}"));
             }

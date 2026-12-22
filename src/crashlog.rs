@@ -24,6 +24,20 @@ pub fn log(msg: &str) {
     }
 }
 
+/// Les anciennes versions notaient les titres écoutés : on retire ces lignes, pour
+/// que le journal puisse être joint à un signalement public.
+fn without_titles(text: &str) -> Option<String> {
+    const OLD: &str = "media: read \"";
+    text.contains(OLD).then(|| text.lines().filter(|l| !l.contains(OLD)).map(|l| format!("{l}\n")).collect())
+}
+
+fn forget_titles() {
+    let Some(path) = crate::config::dir().map(|d| d.join(LOG)) else { return };
+    if let Some(clean) = std::fs::read(&path).ok().and_then(|b| without_titles(&String::from_utf8_lossy(&b))) {
+        let _ = std::fs::write(&path, clean);
+    }
+}
+
 /// Note les paniques (message, endroit, pile) et, sous Windows, les plantages
 /// natifs (code d'exception, module fautif) avant que l'app ne se ferme.
 pub fn install() {
@@ -33,6 +47,7 @@ pub fn install() {
         log(&format!("PANIC: {info}\n{backtrace}"));
         default(info);
     }));
+    forget_titles();
     log(&format!("Radio FX started ({} {} build)", crate::updater::short_commit(), crate::updater::CHANNEL));
     #[cfg(windows)]
     native::install();
@@ -79,5 +94,17 @@ mod native {
             }
         }
         0 // EXCEPTION_CONTINUE_SEARCH : Windows ferme l'app comme d'habitude.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_titles;
+
+    #[test]
+    fn old_song_titles_are_removed_from_the_log() {
+        let old = "[1] [main] quit\n[2] [media] media: read \"Song\" by \"X\", playing true\n[3] [media] media: read nothing\n";
+        assert_eq!(without_titles(old).unwrap(), "[1] [main] quit\n[3] [media] media: read nothing\n");
+        assert_eq!(without_titles("[3] [media] media: read nothing\n"), None);
     }
 }
