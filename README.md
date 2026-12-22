@@ -2,6 +2,8 @@
 
 A small Windows and Mac app, written in Rust, that gives an **FM radio sound** to whatever Spotify (or any other app) is playing.
 
+<p align="center"><img src="docs/screenshot.png" width="620" alt="Radio FX window: current song on a vinyl, spectrum, FM dial with presets, sound knobs and gain reduction"></p>
+
 Spotify doesn't give access to its audio stream. So Radio FX processes the sound **after** Spotify. On Windows it captures Spotify's sound directly; on Mac, Spotify plays into a virtual audio cable that Radio FX reads.
 
 ```
