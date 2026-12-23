@@ -5,6 +5,7 @@
 //! color of the cover, reactive logo and spectrum, hover transitions.
 
 mod eq_graph;
+mod fields;
 mod panel;
 mod presets;
 mod vinyl;
@@ -1123,12 +1124,7 @@ fn volume_slider(ui: &egui::Ui, rect: Rect, value: &mut f32, shown: &mut f32, dt
     }
     *shown = if response.dragged() { *value } else { approach(*shown, *value, 14.0, dt) };
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.dragged(), 0.15);
-    let p = ui.painter();
-    let x = lerp(track.left(), track.right(), (*shown - spec.min) / (spec.max - spec.min));
-    let bar = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
-    p.rect_filled(bar, CornerRadius::same(3), TRACK);
-    accent_fill(p, Rect::from_min_max(bar.min, Pos2::new(x, bar.bottom())), 3.0, bar, |c| c);
-    metal_thumb(p, Pos2::new(x, rect.center().y), 8.0 + 0.8 * hover, hover);
+    fields::slider_track(ui.painter(), rect, (*shown - spec.min) / (spec.max - spec.min), hover);
     changed
 }
 

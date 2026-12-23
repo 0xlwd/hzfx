@@ -1,6 +1,7 @@
 //! Side panel with tabs: equalizer, headphones, presets, lyrics, settings.
 
 use super::eq_graph::{self, Axes};
+use super::fields::{dropdown, slider, text_field, value_field, FIELD_H, SMALL_FIELD_H};
 use super::*;
 use crate::dsp::filters::response_db;
 use crate::lyrics::{LyricLine, Lyrics};
@@ -55,6 +56,7 @@ impl RadioApp<'_> {
         let mut eq = self.core.user_eq.clone();
         let mut changed = false;
         ui.horizontal(|ui| {
+            ui.set_min_height(FIELD_H);
             changed |= toggle(ui, "user_eq", &mut eq.enabled);
             ui.label(egui::RichText::new("Custom EQ").color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -160,6 +162,7 @@ impl RadioApp<'_> {
             let mut apply = false;
             let mut delete = false;
             ui.horizontal(|ui| {
+                ui.set_min_height(FIELD_H);
                 let dot = if active { accent() } else { TRACK };
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 5.0, dot);
@@ -198,8 +201,8 @@ impl RadioApp<'_> {
         ui.add_space(6.0);
         section_title(ui, "Save the current settings");
         ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut self.new_preset_name).hint_text("Preset name").desired_width(220.0);
-            let response = ui.add(edit);
+            let width = ui.available_width() - 110.0 - ui.spacing().item_spacing.x;
+            let response = text_field(ui, Id::NULL.with("preset_name"), &mut self.new_preset_name, "Preset name", width);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (pill_button(ui, "Save", 110.0, true).clicked() || enter) && !self.new_preset_name.trim().is_empty() {
                 let name = std::mem::take(&mut self.new_preset_name);
@@ -323,41 +326,39 @@ impl RadioApp<'_> {
         section_title(ui, "Audio");
         egui::Grid::new("devices").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
             let core = &mut *self.core;
+            let size = Vec2::new(width - 62.0, FIELD_H);
             ui.add(egui::Label::new(egui::RichText::new("Input").color(MUTED)).extend());
             let current = if core.direct {
                 format!("{} (direct)", core.direct_app_name())
             } else {
                 core.sel_in.map_or_else(|| "—".into(), |i| core.inputs[i].name.clone())
             };
-            egui::ComboBox::from_id_salt("input").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
-                // Music apps captured directly (Windows), then the audio inputs.
-                for &(id, name) in &core.direct_choices {
-                    let selected = core.direct && core.direct_app == id;
-                    if ui.selectable_label(selected, format!("{name} (direct)")).clicked() && !selected {
-                        switch_direct = Some(Some(id));
+            // Music apps captured directly (Windows), then the audio inputs.
+            let apps = core.direct_choices.len();
+            let items: Vec<String> =
+                core.direct_choices.iter().map(|(_, name)| format!("{name} (direct)")).chain(core.inputs.iter().map(|d| d.name.clone())).collect();
+            let selected = if core.direct {
+                core.direct_choices.iter().position(|c| c.0 == core.direct_app)
+            } else {
+                core.sel_in.map(|i| apps + i)
+            };
+            if let Some(k) = dropdown(ui, Id::NULL.with("input"), size, &current, &items, selected).filter(|&k| selected != Some(k)) {
+                if k < apps {
+                    switch_direct = Some(Some(core.direct_choices[k].0));
+                } else {
+                    core.sel_in = Some(k - apps);
+                    if core.direct {
+                        switch_direct = Some(None);
+                    } else {
+                        restart = true;
                     }
                 }
-                for (i, d) in core.inputs.iter().enumerate() {
-                    if ui.selectable_label(!core.direct && core.sel_in == Some(i), &d.name).clicked() {
-                        core.sel_in = Some(i);
-                        if core.direct {
-                            switch_direct = Some(None);
-                        } else {
-                            restart = true;
-                        }
-                    }
-                }
-            });
+            }
             ui.end_row();
             ui.add(egui::Label::new(egui::RichText::new("Output").color(MUTED)).extend());
             let current = core.sel_out.map_or_else(|| "—".into(), |i| core.outputs[i].name.clone());
-            egui::ComboBox::from_id_salt("output").width(width - 110.0).truncate().selected_text(current).show_ui(ui, |ui| {
-                for (i, d) in core.outputs.iter().enumerate() {
-                    if ui.selectable_label(core.sel_out == Some(i), &d.name).clicked() && core.sel_out != Some(i) {
-                        new_output = Some(i);
-                    }
-                }
-            });
+            let items: Vec<String> = core.outputs.iter().map(|d| d.name.clone()).collect();
+            new_output = dropdown(ui, Id::NULL.with("output"), size, &current, &items, core.sel_out).filter(|&i| core.sel_out != Some(i));
             ui.end_row();
         });
         if let Some(i) = new_output {
@@ -401,10 +402,13 @@ impl RadioApp<'_> {
         let mut s = self.core.settings;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Target").color(TEXT));
-            let slider = egui::Slider::new(&mut s.agc_target_lufs, -24.0..=-8.0).step_by(0.5).suffix(" LUFS");
-            if ui.add(slider).changed() {
+            let w = ui.available_width() - 92.0;
+            let default = Settings::default().agc_target_lufs;
+            if slider(ui, Id::NULL.with("agc_target"), w, &mut s.agc_target_lufs, -24.0..=-8.0, 0.5, default) {
                 self.core.set_settings(s);
             }
+            let (rect, _) = ui.allocate_exact_size(ui.available_size_before_wrap().min(Vec2::new(84.0, 20.0)), Sense::hover());
+            number(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, &format!("{:.1} LUFS", s.agc_target_lufs), 12.0, VALUE);
         });
         note(
             ui,
@@ -443,11 +447,12 @@ impl RadioApp<'_> {
             ui.label(egui::RichText::new("Switch to the Night preset at night").color(TEXT));
         });
         ui.horizontal(|ui| {
+            ui.set_min_height(SMALL_FIELD_H);
             let mut s = self.core.settings;
             ui.label(egui::RichText::new("From").color(MUTED));
-            let a = ui.add_enabled(s.night_auto, hour_value(&mut s.night_start));
+            let a = value_field(ui, 62.0, s.night_auto, hour_value(&mut s.night_start));
             ui.label(egui::RichText::new("to").color(MUTED));
-            let b = ui.add_enabled(s.night_auto, hour_value(&mut s.night_end));
+            let b = value_field(ui, 62.0, s.night_auto, hour_value(&mut s.night_end));
             if a.changed() || b.changed() {
                 self.core.set_settings(s);
                 self.core.night_settings_changed();

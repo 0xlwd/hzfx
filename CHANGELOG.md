@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 (2026-12-23)
+
+- Side panel: lists, text field, values and the auto volume slider now match the rest of the app.
+
 ## 1.3.0 (2026-12-23)
 
 - One selector instead of three controls: **Off**, **FM**, **AM** or **Vintage**. It replaces the power button and the Original / Radio switch, and picking a preset turns the sound on.

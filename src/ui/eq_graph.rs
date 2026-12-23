@@ -1,6 +1,7 @@
 //! Frequency response graph: grid, spectrum in the background, curves, and equalizer
 //! points that can be dragged with the mouse.
 
+use super::fields::{dropdown, value_field, SMALL_FIELD_H};
 use super::*;
 use crate::dsp::filters::response_db;
 use crate::params::{EqBand, FilterKind, FilterSet};
@@ -207,26 +208,25 @@ pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spect
 pub(super) fn band_rows(ui: &mut egui::Ui, eq: &mut FilterSet) -> bool {
     let mut changed = false;
     let kinds = [FilterKind::Peak, FilterKind::LowShelf, FilterKind::HighShelf, FilterKind::LowPass, FilterKind::HighPass];
-    egui::Grid::new("eq_rows").num_columns(5).spacing([8.0, 6.0]).show(ui, |ui| {
+    let labels = kinds.map(|k| kind_label(k).to_string());
+    egui::Grid::new("eq_rows").num_columns(5).min_col_width(14.0).spacing([8.0, 6.0]).show(ui, |ui| {
         for (i, band) in eq.bands.iter_mut().enumerate() {
             let EqBand { kind, freq, gain_db, q } = band;
             ui.label(egui::RichText::new(format!("{}", i + 1)).color(accent()).strong());
-            egui::ComboBox::from_id_salt(("eq_kind", i)).width(104.0).selected_text(kind_label(*kind)).show_ui(ui, |ui| {
-                for k in kinds {
-                    changed |= ui.selectable_value(kind, k, kind_label(k)).changed();
-                }
-            });
+            let size = Vec2::new(118.0, SMALL_FIELD_H);
+            let at = kinds.iter().position(|k| k == kind);
+            if let Some(k) = dropdown(ui, Id::NULL.with(("eq_kind", i)), size, kind_label(*kind), &labels, at) {
+                changed |= kinds[k] != *kind;
+                *kind = kinds[k];
+            }
             let speed = *freq * 0.005;
-            changed |= ui
-                .add(egui::DragValue::new(freq).range(F_MIN..=F_MAX).speed(speed).max_decimals(0).suffix(" Hz"))
-                .changed();
+            let value = egui::DragValue::new(freq).range(F_MIN..=F_MAX).speed(speed).max_decimals(0).suffix(" Hz");
+            changed |= value_field(ui, 78.0, true, value).changed();
             let has_gain = has_gain(*kind);
-            changed |= ui
-                .add_enabled(has_gain, egui::DragValue::new(gain_db).range(-15.0..=15.0).speed(0.05).max_decimals(1).suffix(" dB"))
-                .changed();
-            changed |= ui
-                .add(egui::DragValue::new(q).range(0.1..=12.0).speed(0.01).max_decimals(2).prefix("Q "))
-                .changed();
+            let value = egui::DragValue::new(gain_db).range(-15.0..=15.0).speed(0.05).max_decimals(1).suffix(" dB");
+            changed |= value_field(ui, 72.0, has_gain, value).changed();
+            let value = egui::DragValue::new(q).range(0.1..=12.0).speed(0.01).max_decimals(2).prefix("Q ");
+            changed |= value_field(ui, 66.0, true, value).changed();
             ui.end_row();
         }
     });
