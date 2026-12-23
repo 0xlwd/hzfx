@@ -43,6 +43,8 @@ pub struct Core {
     profiles: Vec<OutputProfile>,
     /// Next reconnection attempt after losing a device.
     reconnect_at: Option<Instant>,
+    /// Failed starts in a row: the attempts get further apart.
+    failed_starts: u32,
     last_default: Option<String>,
     last_default_check: Instant,
     /// Request to quit completely (not just close the window).
@@ -80,6 +82,11 @@ pub struct Core {
     dirty_since: Option<Instant>,
 }
 
+/// Wait before trying to start the sound again: 3 s, then longer and longer, up to 30 s.
+fn retry_delay(failed: u32) -> Duration {
+    Duration::from_secs((3 << failed.min(4)).min(30))
+}
+
 impl Core {
     pub fn new(platform: Option<Platform>) -> Self {
         let saved = Config::load();
@@ -107,6 +114,7 @@ impl Core {
             per_output: saved.per_output,
             profiles: saved.profiles.clone(),
             reconnect_at: None,
+            failed_starts: 0,
             last_default: None,
             last_default_check: Instant::now(),
             quit: false,
@@ -248,18 +256,18 @@ impl Core {
                 self.status = String::new();
                 self.engine = Some(engine);
                 self.reconnect_at = None;
+                self.failed_starts = 0;
             }
             Err(e) => {
-                crate::crashlog::log(&format!("engine failed: {e}"));
+                if self.failed_starts == 0 {
+                    crate::crashlog::log(&format!("engine failed: {e}"));
+                }
                 self.status = e;
+                self.reconnect_at = Some(Instant::now() + retry_delay(self.failed_starts));
+                self.failed_starts += 1;
             }
         }
         self.mark_dirty();
-    }
-
-    pub fn stop(&mut self) {
-        self.engine = None;
-        self.reconnect_at = None;
     }
 
     /// Stops the engine if a device is gone, and schedules a reconnection.
@@ -325,7 +333,11 @@ impl Core {
         if self.reconnect_at.is_some_and(|at| now >= at) {
             self.refresh_devices();
             self.start();
-            self.reconnect_at = (!self.running()).then(|| now + Duration::from_secs(3));
+            // `start` schedules the next attempt, except without any device to open.
+            if !self.running() && self.reconnect_at.is_none_or(|at| now >= at) {
+                self.reconnect_at = Some(now + retry_delay(self.failed_starts));
+                self.failed_starts += 1;
+            }
         }
         if self.follow_default && now.duration_since(self.last_default_check) >= Duration::from_secs(2) {
             self.last_default_check = now;
@@ -586,6 +598,18 @@ impl Core {
         }
     }
 
+    /// Turns the effect on with this station, or off (None): the original sound.
+    pub fn choose_station(&mut self, station: Option<crate::params::Station>) {
+        let mut s = self.settings;
+        s.radio_on = station.is_some();
+        s.station = station.unwrap_or(s.station);
+        self.set_settings(s);
+        if s.radio_on && !self.running() {
+            self.refresh_devices();
+            self.start();
+        }
+    }
+
     pub fn toggle_radio(&mut self) {
         let mut s = self.settings;
         s.radio_on = !s.radio_on;
@@ -654,7 +678,13 @@ fn is_night(hour: u8, start: u8, end: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_night;
+    use super::{is_night, retry_delay};
+
+    #[test]
+    fn retries_get_further_apart() {
+        let secs: Vec<u64> = (0..7).map(|n| retry_delay(n).as_secs()).collect();
+        assert_eq!(secs, [3, 6, 12, 24, 30, 30, 30]);
+    }
 
     #[test]
     fn night_window_wraps_around_midnight() {

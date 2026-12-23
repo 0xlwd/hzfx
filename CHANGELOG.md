@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 (2026-12-23)
+
+- One selector instead of three controls: **Off**, **FM**, **AM** or **Vintage**. It replaces the power button and the Original / Radio switch, and picking a preset turns the sound on.
+- Removed: Match volume.
+- If the sound can't start, HzFX tries again on its own, less and less often.
+
 ## 1.2.2 (2026-12-23)
 
 - New icon: a record whose grooves rise and fade away. In the taskbar and the system tray, it takes the accent color.

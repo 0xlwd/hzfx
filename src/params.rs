@@ -153,8 +153,6 @@ pub struct Settings {
     pub out_db: f32,
     /// Level the auto volume aims for, in LUFS.
     pub agc_target_lufs: f32,
-    /// Automatically brings the processed sound to the original's volume.
-    pub match_loudness: bool,
     /// Loudness: more lows and highs when the system volume is low.
     pub loudness: bool,
     /// Kind of station to imitate (FM, AM, old radio).
@@ -289,7 +287,6 @@ impl Default for Settings {
             brilliance: 0.0,
             out_db: 0.0,
             agc_target_lufs: -16.0,
-            match_loudness: false,
             loudness: false,
             station: Station::Fm,
             crossfeed: CrossfeedMode::Off,
@@ -315,7 +312,6 @@ pub struct Params {
     pub brilliance: AtomicF32,
     pub out_db: AtomicF32,
     pub agc_target_lufs: AtomicF32,
-    pub match_loudness: AtomicBool,
     pub loudness: AtomicBool,
     pub station: AtomicU8,
     pub crossfeed: AtomicU8,
@@ -344,7 +340,6 @@ impl Params {
             brilliance: AtomicF32::default(),
             out_db: AtomicF32::default(),
             agc_target_lufs: AtomicF32::default(),
-            match_loudness: AtomicBool::new(false),
             loudness: AtomicBool::new(false),
             station: AtomicU8::new(0),
             crossfeed: AtomicU8::new(0),
@@ -371,7 +366,6 @@ impl Params {
         self.brilliance.set(s.brilliance);
         self.out_db.set(s.out_db);
         self.agc_target_lufs.set(s.agc_target_lufs);
-        self.match_loudness.store(s.match_loudness, Ordering::Relaxed);
         self.loudness.store(s.loudness, Ordering::Relaxed);
         self.station.store(s.station.index() as u8, Ordering::Relaxed);
         self.crossfeed.store(s.crossfeed.index(), Ordering::Relaxed);
@@ -415,8 +409,6 @@ pub struct Meters {
     pub agc_gain_db: AtomicF32,
     /// Perceived loudness of the output (LUFS, 3 s window). Instant value.
     pub out_lufs: AtomicF32,
-    /// Correction applied by "match volume" (dB). Instant value.
-    pub match_gain_db: AtomicF32,
     /// Bass boost applied by the loudness (dB). Instant value.
     pub loudness_bass_db: AtomicF32,
     /// Peak level of each analyzer band (linear).

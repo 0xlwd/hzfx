@@ -1,7 +1,7 @@
 //! "FM radio" processing chain:
 //! 30 Hz high-pass → EQ → AGC → drive → Punch / Air → 5-band compression → stereo
 //! width (mono bass) → oversampled clipper → look-ahead limiter → output volume
-//! (and "match volume") → mix with the original → headphone correction.
+//! → mix with the original → headphone correction.
 //!
 //! The custom EQ sits right after the fixed EQ, before the auto volume. Loudness
 //! sits right before the clipper, so the limiter keeps the headroom.
@@ -234,13 +234,12 @@ pub struct RadioChain {
     app_gain: f32,
     app_target: f32,
     app_coeff: f32,
-    /// Last safety net: the headphone correction, crossfeed and match volume come
-    /// after the limiter and can exceed 0 dBFS.
+    /// Last safety net: the headphone correction and crossfeed come after the
+    /// limiter and can exceed 0 dBFS.
     safety: Limiter,
     track_meter: TrackMeter,
     track_epoch: u32,
     dry_meter: LoudnessMeter,
-    wet_meter: LoudnessMeter,
     out_meter: LoudnessMeter,
     /// Loudness: one-pole low-pass and "treble" low-pass, per channel.
     loudness_lp: [OnePole; 2],
@@ -250,9 +249,6 @@ pub struct RadioChain {
     loudness_treble: f32,
     loudness_target: (f32, f32),
     loudness_coeff: f32,
-    /// Gain (linear) applied by "match volume", smoothed slowly.
-    match_gain: f32,
-    match_coeff: f32,
     agc: Agc,
     xover: [Crossover; 2],
     comps: [Compressor; COMP_BANDS],
@@ -300,7 +296,6 @@ impl RadioChain {
             track_meter: TrackMeter::new(sr),
             track_epoch: 0,
             dry_meter: LoudnessMeter::new(sr),
-            wet_meter: LoudnessMeter::new(sr),
             out_meter: LoudnessMeter::new(sr),
             loudness_lp: [OnePole::new(sr, 150.0); 2],
             loudness_hp: [OnePole::new(sr, 6_000.0); 2],
@@ -310,8 +305,6 @@ impl RadioChain {
             // 150 ms time constant: the Windows volume is only read every 500 ms, so
             // a direct jump would be heard.
             loudness_coeff: (-1.0 / (0.15 * sr)).exp(),
-            match_gain: 1.0,
-            match_coeff: time_coeff(sr, 1_500.0),
             agc: Agc::new(sr),
             xover: [Crossover::new(sr); 2],
             comps: BAND_TIMING.map(|(a, r, _)| Compressor::new(sr, a, r)),
@@ -412,13 +405,6 @@ impl RadioChain {
             self.track_meter.reset();
         }
         self.agc.track_offset(self.dry_meter.lufs(), dt);
-        // "Match volume": perceived loudness gap between the original and the processed sound.
-        let (dry_lufs, wet_lufs) = (self.dry_meter.lufs(), self.wet_meter.lufs());
-        let target_match = if params.match_loudness.load(Ordering::Relaxed) && dry_lufs > -60.0 && wet_lufs > -60.0 {
-            db_to_lin((dry_lufs - wet_lufs).clamp(-24.0, 3.0))
-        } else {
-            1.0
-        };
         self.update_loudness(params);
         let station = params.station();
         let crossfeed = params.crossfeed();
@@ -496,10 +482,6 @@ impl RadioChain {
             let (l, r) = self.limiter.process(l, r);
             gr[COMP_BANDS] = gr[COMP_BANDS].max(self.limiter.gain_reduction_db);
             let (l, r) = (l * self.out_gain, r * self.out_gain);
-            // Measured before the compensation, or it would correct itself.
-            self.wet_meter.process(l, r);
-            self.match_gain = target_match + self.match_coeff * (self.match_gain - target_match);
-            let (l, r) = (l * self.match_gain, r * self.match_gain);
 
             let out_l = dry_l + self.mix * (l - dry_l);
             let out_r = dry_r + self.mix * (r - dry_r);
@@ -533,7 +515,6 @@ impl RadioChain {
         meters.track_secs.set(secs);
         meters.track_epoch.store(self.track_epoch, Ordering::Release);
         meters.out_lufs.set(self.out_meter.lufs());
-        meters.match_gain_db.set(dynamics::lin_to_db(self.match_gain));
         meters.loudness_bass_db.set(dynamics::lin_to_db(1.0 + self.loudness_bass));
         for (m, v) in meters.spectrum.iter().zip(spectrum) {
             m.set(m.get().max(v));
@@ -685,29 +666,6 @@ mod tests {
             rms(&high[24_000..])
         };
         assert!(run(1.0) > run(0.0) * 3.0);
-    }
-
-    #[test]
-    fn match_loudness_brings_radio_to_original_level() {
-        let params = Params::default();
-        params.match_loudness.store(true, Ordering::Relaxed);
-        params.compression.set(1.0);
-        params.drive_db.set(6.0);
-        let meters = Meters::default();
-        let mut chain = RadioChain::new(48_000);
-        let input = sine(48_000.0, 500.0, 0.1, 48_000 * 15);
-        let mut buf = input.clone();
-        for block in buf.chunks_mut(960) {
-            chain.process_interleaved(block, &params, &meters);
-        }
-        // Compare the perceived loudness (LUFS), which the compensation evens out.
-        let loudness = |b: &[f32]| {
-            let mut m = LoudnessMeter::new(48_000.0);
-            b.chunks(2).for_each(|f| { m.process(f[0], f[1]); });
-            m.lufs()
-        };
-        let diff = loudness(&buf) - loudness(&input);
-        assert!(diff.abs() < 1.0, "difference {diff} LU");
     }
 
     #[test]

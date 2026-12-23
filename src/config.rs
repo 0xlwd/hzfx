@@ -284,7 +284,6 @@ impl Config {
                 "per_output" => c.per_output = flag().unwrap_or(true),
                 "profile" => c.profiles.extend(OutputProfile::from_value(value)),
                 "agc_target_lufs" => s.agc_target_lufs = num().unwrap_or(s.agc_target_lufs).clamp(-24.0, -8.0),
-                "match_loudness" => s.match_loudness = flag().unwrap_or(s.match_loudness),
                 "loudness" => s.loudness = flag().unwrap_or(s.loudness),
                 "station" => s.station = Station::from_index(value.parse().unwrap_or(0)),
                 "crossfeed" => s.crossfeed = CrossfeedMode::parse(value),
@@ -340,7 +339,7 @@ impl Config {
             self.output.as_deref().unwrap_or(""),
             self.accent,
         ) + &format!(
-            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ncustom_tone = {}\ndirect_capture = {}\ndirect_app = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nmatch_loudness = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
+            "loudness = {}\nstation = {}\ncrossfeed = {}\nnight_auto = {}\nnight_start = {}\nnight_end = {}\nnight_restore = {}\ncustom_tone = {}\ndirect_capture = {}\ndirect_app = {}\ntranslucent = {}\nfollow_default = {}\nper_output = {}\nagc_target_lufs = {}\nuser_eq_enabled = {}\nuser_eq = {}\n\
              headphone_enabled = {}\nheadphone_preamp = {}\nheadphone = {}\nheadphone_source = {}\n",
             s.loudness,
             s.station.index(),
@@ -356,7 +355,6 @@ impl Config {
             self.follow_default,
             self.per_output,
             s.agc_target_lufs,
-            s.match_loudness,
             self.user_eq.enabled,
             bands_to_string(&self.user_eq.bands),
             self.headphone.enabled,
@@ -415,7 +413,6 @@ mod tests {
         c.settings.bass_db = 7.5;
         c.settings.agc = false;
         c.input = Some("CABLE Output (VB-Audio Virtual Cable)".into());
-        c.settings.match_loudness = true;
         c.user_eq.bands[2].gain_db = -3.5;
         c.headphone = FilterSet {
             enabled: true,

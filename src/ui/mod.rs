@@ -34,6 +34,8 @@ const CARD_BORDER: Color32 = Color32::from_rgb(0x23, 0x26, 0x2b);
 const CARD_BORDER_HOVER: Color32 = Color32::from_rgb(0x34, 0x39, 0x40);
 const SURFACE: Color32 = Color32::from_rgb(0x1f, 0x22, 0x26);
 const TRACK: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
+/// Thumb of a selector on "Off".
+const OFF_THUMB: Color32 = rgb(0x3d434c);
 const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
 const MUTED: Color32 = Color32::from_rgb(0x84, 0x8b, 0x95);
 /// Digits: lighter than the labels, since they are what people read.
@@ -832,6 +834,11 @@ fn activated(r: &egui::Response) -> bool {
 /// Multi-position selector with a sliding thumb.
 /// `selected` = None: no active choice (the thumb fades out).
 fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
+    segmented_from(ui, id, size, labels, selected, false)
+}
+
+/// Same, with a gray thumb on the first label when it means "off".
+fn segmented_from(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>, first_is_off: bool) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
     let p = ui.painter_at(rect);
@@ -841,9 +848,10 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
 
     let pos = animate_eased(&ctx, id.with("pos"), selected.unwrap_or(0) as f32, 0.32);
     let visible = ctx.animate_bool_with_time(id.with("vis"), selected.is_some(), 0.2);
+    let off = if first_is_off { (1.0 - pos).clamp(0.0, 1.0) } else { 0.0 };
     if visible > 0.0 {
         let thumb = Rect::from_min_size(rect.min + Vec2::new(pos * seg_w, 0.0), Vec2::new(seg_w, size.y)).shrink(3.0);
-        accent_fill(&p, thumb, (size.y - 6.0) / 2.0, thumb, |c| c.gamma_multiply(visible));
+        accent_fill(&p, thumb, (size.y - 6.0) / 2.0, thumb, |c| mix(c, OFF_THUMB, off).gamma_multiply(visible));
     }
 
     let hovered = response.hover_pos().map(|h| ((h.x - rect.left()) / seg_w).floor() as usize);
@@ -859,7 +867,7 @@ fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: O
         let under = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * visible;
         let base = if hovered == Some(i) { TEXT } else { MUTED };
         let c = Pos2::new(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
-        text(&p, c, Align2::CENTER_CENTER, label, font_size, mix(base, on_accent(), under));
+        text(&p, c, Align2::CENTER_CENTER, label, font_size, mix(base, mix(on_accent(), TEXT, off), under));
     }
     if response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -922,34 +930,6 @@ fn toggle(ui: &mut egui::Ui, key: &str, on: &mut bool) -> bool {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     clicked
-}
-
-/// Round power button, with a glow that pulses with the output level.
-fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
-    let (rect, mut response) = alloc(ui, Vec2::splat(40.0), Id::NULL.with("power"), Sense::click_and_drag());
-    if activated(&response) && !response.clicked() {
-        response.flags.insert(egui::response::Flags::CLICKED);
-    }
-    let ctx = ui.ctx().clone();
-    let t = ease_out_cubic(ctx.animate_bool_with_time(response.id, on, 0.3));
-    let hover = ctx.animate_bool_with_time(response.id.with("h"), response.hovered(), 0.15);
-    let press = press_feedback(ui, &response, accent());
-    // Room for the whole glow, or it is cut into a square.
-    let p = ui.painter_at(rect.expand(26.0));
-    let c = rect.center();
-    if t > 0.0 {
-        glow(&p, c, 34.0 + 10.0 * level, accent(), t * (0.6 + 1.4 * level));
-    }
-    let disc = Rect::from_center_size(c, Vec2::splat(2.0 * (19.0 + hover) * (1.0 - 0.1 * press)));
-    accent_fill(&p, disc, disc.width() / 2.0, disc, |c| mix(SURFACE, c, t));
-    let ink = mix(MUTED, on_accent(), t);
-    // "Power" glyph: arc open at the top + vertical line.
-    arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, |_| ink);
-    p.line_segment([c - Vec2::new(0.0, 10.0), c - Vec2::new(0.0, 2.0)], Stroke::new(2.2, ink));
-    if response.hovered() {
-        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    response
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1408,7 +1388,6 @@ pub struct RadioApp<'a> {
     gr_db: [f32; COMP_BANDS + 1],
     agc_db: f32,
     lufs: f32,
-    match_db: f32,
     spectrum: [f32; SPECTRUM_BANDS],
     peak_hold: [f32; SPECTRUM_BANDS],
     /// Bass energy, smoothed: makes the ambient glow breathe.
@@ -1514,7 +1493,6 @@ impl<'a> RadioApp<'a> {
             gr_db: [0.0; COMP_BANDS + 1],
             agc_db: 0.0,
             lufs: -60.0,
-            match_db: 0.0,
             spectrum: [0.0; SPECTRUM_BANDS],
             peak_hold: [0.0; SPECTRUM_BANDS],
             bass_energy: 0.0,
@@ -1555,7 +1533,6 @@ impl<'a> RadioApp<'a> {
         }
         m.agc_gain_db.set(3.2 + 0.3 * (t * 0.5).sin());
         m.out_lufs.set(-14.2 + 0.4 * (t * 0.7).sin());
-        m.match_gain_db.set(-5.3);
         for (i, s) in m.spectrum.iter().enumerate() {
             let f = i as f32 / SPECTRUM_BANDS as f32;
             let wobble = 0.5 + 0.5 * (t * 3.0 + i as f32 * 1.3).sin();
@@ -1580,7 +1557,6 @@ impl<'a> RadioApp<'a> {
         // Sound stopped: no measurement (the last value would stay displayed).
         let lufs = if self.core.running() || self.demo { m.out_lufs.get().max(-60.0) } else { -60.0 };
         self.lufs = approach(self.lufs, lufs, 4.0, dt);
-        self.match_db = approach(self.match_db, m.match_gain_db.get(), 6.0, dt);
         for i in 0..SPECTRUM_BANDS {
             let v = db_frac(lin_to_db(m.spectrum[i].take()), 48.0);
             self.spectrum[i] = v.max(self.spectrum[i] - 1.6 * dt);
@@ -1781,19 +1757,9 @@ impl<'a> RadioApp<'a> {
         ease_out_cubic((self.time - 0.05 - index as f32 * 0.07) / 0.35)
     }
 
-    fn output_level(&self) -> f32 {
-        db_frac(self.out_db[0].max(self.out_db[1]), 36.0)
-    }
-
     fn radio_anim(&self, ctx: &egui::Context) -> f32 {
         let on = self.core.settings.radio_on;
         ease_out_cubic(ctx.animate_bool_with_time(Id::NULL.with("radio_anim"), on, 0.35))
-    }
-
-    fn set_radio(&mut self, on: bool) {
-        let mut s = self.core.settings;
-        s.radio_on = on;
-        self.core.set_settings(s);
     }
 
     /// Animated background: three large color blobs (the cover's palette) that drift
@@ -1936,13 +1902,13 @@ impl<'a> RadioApp<'a> {
         // Status pill.
         let running = self.core.running();
         let (label, color) = match (&self.core.engine, self.core.settings.radio_on) {
-            (None, _) => ("Stopped".to_string(), MUTED),
+            (None, _) => ("Not connected".to_string(), MUTED),
             (Some(e), true) if e.in_rate != e.out_rate => (
                 format!("Live · {:.1} → {:.1} kHz", e.in_rate as f32 / 1000.0, e.out_rate as f32 / 1000.0),
                 accent(),
             ),
             (Some(e), true) => (format!("Live · {:.1} kHz", e.in_rate as f32 / 1000.0), accent()),
-            (Some(_), false) => ("Original sound".to_string(), WARM),
+            (Some(_), false) => ("Off".to_string(), MUTED),
         };
         let galley = p.layout_no_wrap(label, FontId::proportional(12.5), TEXT);
         let pill = Rect::from_min_size(
@@ -1951,7 +1917,7 @@ impl<'a> RadioApp<'a> {
         );
         p.rect_filled(pill, CornerRadius::same(13), SURFACE);
         let dot = pill.left_center() + Vec2::new(14.0, 0.0);
-        if running {
+        if running && self.core.settings.radio_on {
             // Wave spreading from the dot, like a radio signal.
             let wave = (self.time * 0.8).fract();
             p.circle_stroke(dot, 4.0 + 8.0 * wave, Stroke::new(1.5, color.gamma_multiply(1.0 - wave)));
@@ -1980,25 +1946,13 @@ impl<'a> RadioApp<'a> {
             }
         }
 
-        // On the right: power, then panel, compact, minimize and close.
+        // On the right: panel, compact, minimize and close.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 192.0, rect.top()), rect.right_bottom()))
+                .max_rect(Rect::from_min_max(Pos2::new(rect.right() - 138.0, rect.top()), rect.right_bottom()))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 6.0;
-        let level = self.output_level();
-        if power_button(&mut right, running, level)
-            .on_hover_text(if running { "Stop" } else { "Start" })
-            .clicked()
-        {
-            if running {
-                self.core.stop();
-            } else {
-                self.core.start();
-            }
-        }
-        right.add_space(8.0);
         let panel_hint = if self.core.panel_open { "Close the panel" } else { "EQ, headphones, presets, lyrics, settings" };
         if window_button(&mut right, WinButton::Panel).on_hover_text(panel_hint).clicked() {
             self.core.panel_open = !self.core.panel_open;
@@ -2030,15 +1984,18 @@ impl<'a> RadioApp<'a> {
         let radio = self.radio_anim(&ctx);
         let left_w = 276.0;
 
-        // Original / radio selector.
+        // Off, or the kind of radio.
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(inner.min, Vec2::new(left_w, 40.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
-        let current = Some(self.core.settings.radio_on as usize);
-        if let Some(i) = segmented(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &["Original", "Radio"], current) {
-            self.set_radio(i == 1);
+        let mut labels = vec!["Off"];
+        labels.extend(Station::ALL.map(Station::label));
+        let s = self.core.settings;
+        let current = if s.radio_on { s.station.index() + 1 } else { 0 };
+        if let Some(i) = segmented_from(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &labels, Some(current), true) {
+            self.core.choose_station(i.checked_sub(1).map(Station::from_index));
         }
 
         // Current song, or status message.
@@ -2091,22 +2048,10 @@ impl<'a> RadioApp<'a> {
             text_ellipsis(p, Pos2::new(tx, block.center().y + 2.0), &format!("Play a song in {app}"), 12.0, MUTED, tw);
         }
 
-        // Match volume + perceived loudness.
+        // Perceived loudness of what comes out.
         let row_y = inner.bottom() - 46.0;
-        let mut toggle_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(Pos2::new(inner.left(), row_y - 11.0), Vec2::new(40.0, 22.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        let mut matched = self.core.settings.match_loudness;
-        if toggle(&mut toggle_ui, "match_loudness", &mut matched) {
-            let mut s = self.core.settings;
-            s.match_loudness = matched;
-            self.core.set_settings(s);
-        }
         let p = ui.painter();
-        let match_label = if matched { format!("Match volume  {:+.1} dB", self.match_db) } else { "Match volume".to_string() };
-        text(p, Pos2::new(inner.left() + 48.0, row_y), Align2::LEFT_CENTER, &match_label, 12.0, if matched { TEXT } else { MUTED });
+        text(p, Pos2::new(inner.left(), row_y), Align2::LEFT_CENTER, "Loudness", 12.0, MUTED);
         let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
         number(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, VALUE);
 
@@ -2378,7 +2323,7 @@ impl<'a> RadioApp<'a> {
         let now = self.now_playing();
         let (title, artist) = match &now {
             Some((t, a, _)) => (t.clone(), a.clone()),
-            None => ("HzFX".to_string(), if self.core.running() { "Live".to_string() } else { "Stopped".to_string() }),
+            None => ("HzFX".to_string(), if self.core.running() { "Live".to_string() } else { "Not connected".to_string() }),
         };
         let p = ui.painter();
         text_ellipsis(p, Pos2::new(tx, inner.top() + 4.0), &title, 13.5, TEXT, tw);
@@ -2417,16 +2362,17 @@ impl<'a> RadioApp<'a> {
         glow(p, spec.center(), spec.width() * 0.6, self.halo, radio * self.bass_energy * 1.2);
         spectrum_bars(p, spec, &self.spectrum, &self.peak_hold, radio, false);
 
-        // Original / Radio, then expand and close.
+        // Off or the current station, then expand and close.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(Pos2::new(spec.right() + 12.0, inner.top()), inner.right_bottom()))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 4.0;
-        let current = Some(self.core.settings.radio_on as usize);
-        if let Some(i) = segmented(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &["Orig.", "Radio"], current) {
-            self.set_radio(i == 1);
+        let s = self.core.settings;
+        let labels = ["Off", s.station.label()];
+        if let Some(i) = segmented_from(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &labels, Some(s.radio_on as usize), true) {
+            self.core.choose_station((i == 1).then_some(s.station));
         }
         right.add_space(6.0);
         if window_button(&mut right, WinButton::Expand).on_hover_text("Full mode").clicked() {

@@ -75,11 +75,11 @@ In the side panel:
 | Custom EQ | 6 bands you drag with the mouse, right after the fixed EQ |
 | Headphone correction | Imports an Equalizer APO config (Preamp, Filter, GraphicEQ, Include). Filters are reproduced exactly. A GraphicEQ curve is matched with 63 bell filters fitted over the whole curve (usually within 0.2 dB on average). Applied last, on both the original and the radio sound |
 
-**Match volume** brings the processed sound to the same perceived loudness as the original, for a fair comparison. Loudness is shown in **LUFS** (the unit streaming platforms use).
+The loudness of what you hear is shown in **LUFS** (the unit streaming platforms use).
 
 Four presets: **Soft**, **Pop FM**, **Urban** and **Night** (maximum compression, so you hear everything at low volume, without peaks). On each tile, the taller and more even the bars, the more compressed the sound. Turning a knob switches to **Custom**, the last tile: your own settings stay there, so you can try a preset and come back to them. **Switch to the Night preset at night** (in Settings) switches to Night between two hours, then back to your preset in the morning.
 
-Three stations, at the top right of the presets:
+The selector above the song turns the radio sound **Off** (you hear the original) or picks one of three stations:
 
 | Station | Sound |
 |---|---|
@@ -108,14 +108,14 @@ Drag the knobs up and down. Hover over one to see what it does. **Shift** gives 
 - The **progress bar** under the title lets you seek in the song (click or drag).
 - The artwork is the label of a **spinning vinyl**, which slows down and stops on pause.
 - The window background slowly takes the **colors of the artwork**.
-- Shortcuts in the window: **Space** plays or pauses, **←** and **→** change song, **O** switches between Original and Radio.
+- Shortcuts in the window: **Space** plays or pauses, **←** and **→** change song, **O** turns the radio sound on or off.
 - **Lyrics** scroll karaoke-style: the current line fills with color as it's sung (word by word when LRCLIB has that detail).
 - HzFX **follows the system default output** (headphones → speakers) and keeps **separate settings per output**: preset, EQ and headphone correction. Both can be turned off in **Settings**.
 - If a device is unplugged, HzFX **reconnects on its own** when it comes back.
 - The **current song** (title, artist, artwork) shows with previous / play / next buttons. This comes from the Windows media API, so there's no need for the Spotify API. The spectrum glow takes the artwork's color.
 - **Compact mode** (the button next to minimize) turns the window into a small always-on-top bar with the artwork, playback buttons, progress and spectrum. Double-click it to go back to the full window.
 - Pick the **accent color** in **Settings**: ten plain colors and nine gradients, including **Frost** and **Chrome**.
-- **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click to switch between Original and Radio or quit.
+- **Closing the window** keeps HzFX running in the **system tray**: the window and its rendering are freed, and only the audio engine stays in memory. Click the icon to reopen it, right-click to turn the radio sound on or off, or to quit.
 - Hovering the taskbar icon shows **previous / play / next** buttons under the window preview (Windows).
 - Turn on **Launch with Windows** in **Settings**. The app then starts straight in the system tray. If you rename or move the exe, open it once and Windows will find it again.
 - Settings are saved in `%APPDATA%\HzFX` (`~/.config/hzfx` on Mac). See [Files on your computer](#files-on-your-computer).
@@ -151,7 +151,7 @@ src/
 ├── state.rs       State that outlives the window (engine, settings, devices)
 ├── ui/            Hand-drawn egui interface, animations
 │   ├── mod.rs         Window, main column, compact mode, fonts
-│   ├── presets.rs     Preset tiles and station type
+│   ├── presets.rs     Preset tiles
 │   ├── panel.rs       Tabbed side panel
 │   ├── eq_graph.rs    Frequency graph and EQ points
 │   └── visualizer.rs  Fullscreen visualizer

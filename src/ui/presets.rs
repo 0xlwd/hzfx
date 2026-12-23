@@ -24,20 +24,6 @@ impl RadioApp<'_> {
     pub(super) fn draw_presets(&mut self, ui: &mut egui::Ui) {
         let rect = card(ui, 158.0, Some("Presets"));
 
-        // Kind of radio, at the top right.
-        let station_w = 216.0;
-        let mut corner = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(Pos2::new(rect.right() - PAD - station_w, rect.top() + 8.0), Vec2::new(station_w, 30.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Min)),
-        );
-        let labels = Station::ALL.map(Station::label);
-        if let Some(i) = segmented(&mut corner, Id::NULL.with("station"), Vec2::new(station_w, 30.0), &labels, Some(self.core.settings.station.index())) {
-            let mut s = self.core.settings;
-            s.station = Station::from_index(i);
-            self.core.set_settings(s);
-        }
-
         let current = self.core.settings.matching_preset().unwrap_or(PRESETS.len());
         let n = PRESETS.len() + 1;
         let gap = 8.0;
@@ -48,7 +34,9 @@ impl RadioApp<'_> {
             let name = PRESETS.get(i).map_or("Custom", |p| p.name);
             let tile = Rect::from_min_size(Pos2::new(rect.left() + PAD + i as f32 * (w + gap), rect.bottom() - 14.0 - TILE_H), Vec2::new(w, TILE_H));
             if self.preset_tile(ui, tile, name, hint, tone.as_ref(), i == current) && let Some(t) = tone {
-                let s = self.core.settings.with_tone(t);
+                let mut s = self.core.settings.with_tone(t);
+                // Picking a sound is also a way to turn it on.
+                s.radio_on = true;
                 self.core.set_settings(s);
             }
         }

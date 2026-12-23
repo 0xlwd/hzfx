@@ -84,7 +84,7 @@ impl RadioApp<'_> {
             } else {
                 ui.label(egui::RichText::new("Drop an Equalizer APO config file (.txt) on the window to import it.").color(TEXT));
             }
-            note(ui, "The correction applies to both Original and Radio.");
+            note(ui, "The correction also applies when the radio sound is off.");
         } else {
             let mut set = self.core.headphone.clone();
             ui.horizontal(|ui| {
@@ -483,7 +483,7 @@ impl RadioApp<'_> {
 
         ui.add_space(6.0);
         section_title(ui, "Shortcuts");
-        let shortcuts = [("Space", "Play or pause"), ("← →", "Previous or next song"), ("O", "Original or Radio")];
+        let shortcuts = [("Space", "Play or pause"), ("← →", "Previous or next song"), ("O", "Radio sound on or off")];
         egui::Grid::new("shortcuts").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
             for (keys, action) in shortcuts {
                 ui.add(egui::Label::new(egui::RichText::new(keys).color(TEXT).size(12.0)).extend());
