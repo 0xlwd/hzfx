@@ -451,6 +451,18 @@ fn inset_fill() -> Color32 {
 }
 
 const RADIUS: u8 = 14;
+
+// The only text sizes of the app, apart from the lyrics and the fullscreen visualizer.
+/// Values, marks of the graphs, details of a tile.
+const CAPTION: f32 = 11.0;
+/// Secondary text: artist, explanations.
+const SMALL: f32 = 12.0;
+/// Labels, buttons, titles of the cards.
+const BODY: f32 = 13.0;
+/// Current song, sections of the side panel.
+const TITLE: f32 = 16.0;
+const LOGO: f32 = 22.0;
+
 const PAD: f32 = 16.0;
 /// Size of the digits relative to the requested size (the unit's).
 const NUMBER_SCALE: f32 = 1.4;
@@ -518,8 +530,12 @@ fn text(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: 
     p.text(pos, align, s, FontId::proportional(size), color);
 }
 
-fn mono(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
-    p.text(pos, align, s, FontId::monospace(size), color);
+fn mark(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, color: Color32) {
+    p.text(pos, align, s.replace('-', "\u{2212}"), digits_font(CAPTION * 1.1), color);
+}
+
+fn digits_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("number".into()))
 }
 
 /// Value: large digits and a small unit. All digits have the same width, so the
@@ -527,7 +543,7 @@ fn mono(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: 
 fn number(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
     // The real minus sign: as wide as the "+".
     let s = s.replace('-', "\u{2212}");
-    let digits = FontId::new(size * NUMBER_SCALE, egui::FontFamily::Name("number".into()));
+    let digits = digits_font(size * NUMBER_SCALE);
     let unit = FontId::proportional(size * 0.95);
     let split = s.find(|c: char| !(c.is_ascii_digit() || "+\u{2212}.:∞ ".contains(c))).unwrap_or(s.len());
     let (value, suffix) = (s[..split].trim(), s[split..].trim());
@@ -550,6 +566,13 @@ fn number(p: &egui::Painter, pos: Pos2, align: Align2, s: &str, size: f32, color
     if let Some(g) = suffix {
         p.galley(Pos2::new(x + gap, baseline - ascent(&g)), g, color);
     }
+}
+
+/// Text on `max_rows` rows at most, then "…".
+fn rows(p: &egui::Painter, s: &str, size: f32, color: Color32, width: f32, max_rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(s.to_owned(), FontId::proportional(size), color, width);
+    job.wrap.max_rows = max_rows;
+    p.layout_job(job)
 }
 
 /// Text on a single line, cut with "…" if it exceeds `max_width`.
@@ -618,7 +641,7 @@ fn card(ui: &mut egui::Ui, height: f32, title: Option<&str>) -> Rect {
         StrokeKind::Inside,
     );
     if let Some(t) = title {
-        text(p, rect.left_top() + Vec2::new(PAD, 15.0), Align2::LEFT_TOP, t, 13.0, MUTED);
+        text(p, rect.left_top() + Vec2::new(PAD, 15.0), Align2::LEFT_TOP, t, BODY, MUTED);
     }
     rect
 }
@@ -652,18 +675,19 @@ fn db_frac(db: f32, range_db: f32) -> f32 {
     ((db + range_db) / range_db).clamp(0.0, 1.0)
 }
 
-/// Output meter: accent up to −6 dBFS, orange up to −1, red above.
-fn level_meter(p: &egui::Painter, rect: Rect, db: f32, range_db: f32) {
-    hbar(p, rect, 0.0, TRACK);
-    let part = |to: f32| Rect::from_min_size(rect.min, Vec2::new((rect.width() * db_frac(to, range_db)).max(rect.height()), rect.height()));
+/// Output level of a channel, from the bottom up. `on` = 0 grays it out.
+fn level_meter(p: &egui::Painter, rect: Rect, db: f32, range_db: f32, on: f32) {
+    let r = rect.width() / 2.0;
+    p.rect_filled(rect, CornerRadius::same(r as u8), TRACK);
+    let part = |to: f32| Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - (rect.height() * db_frac(to, range_db)).max(rect.width())), rect.max);
     // From the hottest to the coolest: each zone covers the start of the next one.
     for (from, to, color) in [(-1.0, 0.0, HOT), (-6.0, -1.0, WARM)] {
         if db > from {
-            hbar(p, part(db.min(to)), 1.0, color);
+            p.rect_filled(part(db.min(to)), CornerRadius::same(r as u8), color);
         }
     }
     if db > -range_db {
-        accent_fill(p, part(db.min(-6.0)), rect.height() / 2.0, part(-6.0), |c| c);
+        accent_fill(p, part(db.min(-6.0)), r, rect, |c| mix(MUTED, c, on));
     }
 }
 
@@ -862,7 +886,7 @@ fn segmented_from(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], select
         let r = CornerRadius::same(((size.y - 6.0) / 2.0) as u8);
         p.rect_filled(pressed_rect(seg, press, 0.08), r, TEXT.gamma_multiply(0.14 * press));
     }
-    let font_size = (size.y * 0.38).clamp(11.0, 13.5);
+    let font_size = if size.y < 32.0 { SMALL } else { BODY };
     for (i, label) in labels.iter().enumerate() {
         // The text changes color when the thumb is under it.
         let under = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * visible;
@@ -902,7 +926,7 @@ fn pill_button_id(ui: &mut egui::Ui, id: Id, label: &str, width: f32, highlight:
         p.rect_filled(body, CornerRadius::same(16), mix(mix(SURFACE, TRACK, hover), CARD_BORDER_HOVER, press));
         TEXT
     };
-    let font = 13.0 * (1.0 - 0.04 * press);
+    let font = BODY * (1.0 - 0.04 * press);
     p.text(body.center(), Align2::CENTER_CENTER, label, FontId::proportional(font), ink);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1094,11 +1118,11 @@ fn progress_bar(ui: &mut egui::Ui, rect: Rect, position: f32, duration: f32, pre
         p.circle_filled(Pos2::new(x, bar.center().y), 5.0 * hover, TEXT);
         if let Some(ptr) = response.hover_pos() {
             let t = format_time(frac_at(ptr.x) * duration);
-            let galley = p.layout_no_wrap(t, FontId::monospace(10.5), TEXT);
+            let galley = p.layout_no_wrap(t, digits_font(CAPTION * 1.2), TEXT);
             let size = galley.size() + Vec2::new(10.0, 4.0);
             let bubble = Rect::from_min_size(Pos2::new(ptr.x - size.x / 2.0, rect.top() - size.y - 4.0), size);
             let bubble_p = ui.painter();
-            bubble_p.rect_filled(bubble, CornerRadius::same(5), SURFACE);
+            bubble_p.rect_filled(bubble, CornerRadius::same(6), SURFACE);
             bubble_p.galley(bubble.min + Vec2::new(5.0, 2.0), galley, TEXT);
         }
     }
@@ -1342,8 +1366,8 @@ fn knob(ui: &mut egui::Ui, value: &mut f32, shown: &mut f32, default: f32, spec:
         (accent_arc(t, dial), 0.6 * lit * (1.0 - outside / 0.35).max(0.0))
     });
 
-    text(&p, Pos2::new(rect.center().x, rect.top() + 80.0), Align2::CENTER_TOP, spec.label, 12.5, TEXT);
-    number(&p, Pos2::new(rect.center().x, rect.top() + 100.0), Align2::CENTER_TOP, &(spec.format)(*shown), 10.5, mix(VALUE, accent(), hover));
+    text(&p, Pos2::new(rect.center().x, rect.top() + 80.0), Align2::CENTER_TOP, spec.label, SMALL, TEXT);
+    number(&p, Pos2::new(rect.center().x, rect.top() + 100.0), Align2::CENTER_TOP, &(spec.format)(*shown), CAPTION, mix(VALUE, accent(), hover));
     changed
 }
 
@@ -1459,6 +1483,9 @@ impl<'a> RadioApp<'a> {
             w.corner_radius = CornerRadius::same(8);
         }
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        for (kind, size) in [(egui::TextStyle::Body, BODY), (egui::TextStyle::Button, BODY), (egui::TextStyle::Small, CAPTION)] {
+            style.text_styles.insert(kind, FontId::proportional(size));
+        }
         cc.egui_ctx.set_global_style(style);
         install_fonts(&cc.egui_ctx);
         // A click in the tray menu wakes the window up.
@@ -1893,7 +1920,7 @@ impl<'a> RadioApp<'a> {
                 mark_at(i as f32 / 5.0),
             );
         }
-        let name = p.text(Pos2::new(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, "HzFX", FontId::proportional(22.0), TEXT);
+        let name = p.text(Pos2::new(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, "HzFX", FontId::proportional(LOGO), TEXT);
 
         // Status pill.
         let running = self.core.running();
@@ -1906,7 +1933,7 @@ impl<'a> RadioApp<'a> {
             (Some(e), true) => (format!("Live · {:.1} kHz", e.in_rate as f32 / 1000.0), accent()),
             (Some(_), false) => ("Off".to_string(), MUTED),
         };
-        let galley = p.layout_no_wrap(label, FontId::proportional(12.5), TEXT);
+        let galley = p.layout_no_wrap(label, FontId::proportional(BODY), TEXT);
         let pill = Rect::from_min_size(
             Pos2::new(name.right() + 16.0, rect.center().y - 13.0),
             Vec2::new(galley.size().x + 40.0, 26.0),
@@ -1994,80 +2021,72 @@ impl<'a> RadioApp<'a> {
             self.core.choose_station(i.checked_sub(1).map(Station::from_index));
         }
 
-        // Current song, or status message.
-        let block = Rect::from_min_size(inner.min + Vec2::new(0.0, 52.0), Vec2::new(left_w, 98.0));
-        // The vinyl on the left; title, progress and buttons on its right.
-        let art_rect = Rect::from_min_size(block.min, Vec2::splat(block.height()));
-        let tx = art_rect.right() + 14.0;
+        // Current song, or status message: the vinyl, with the title and artist beside it.
+        let block = Rect::from_min_max(inner.min + Vec2::new(0.0, 56.0), Pos2::new(inner.left() + left_w, inner.bottom()));
+        let art_rect = Rect::from_min_size(block.min, Vec2::splat(104.0));
+        let tx = art_rect.right() + 16.0;
         let tw = block.right() - tx;
-        let playing = self.now_playing();
         if !self.core.status.is_empty() && !self.demo {
-            let galley = ui.painter().layout(self.core.status.clone(), FontId::proportional(12.0), WARM, left_w);
+            let galley = ui.painter().layout(self.core.status.clone(), FontId::proportional(SMALL), WARM, left_w);
             ui.painter().galley(block.min, galley, WARM);
-        } else if let Some((title, artist, is_playing)) = playing {
-            self.draw_art(ui, art_rect);
-            let p = ui.painter();
-            text_ellipsis(p, Pos2::new(tx, block.top()), &title, 14.0, TEXT, tw);
-            text_ellipsis(p, Pos2::new(tx, block.top() + 19.0), &artist, 12.0, MUTED, tw);
-
-            // Progress: the requested position stays displayed until the player catches up.
-            let (position, duration) = self.timeline();
-            if let Some(duration) = duration {
-                let bar = Rect::from_min_size(Pos2::new(tx, block.top() + 38.0), Vec2::new(tw, 12.0));
-                if let Some(target) = progress_bar(ui, bar, position, duration, &mut self.seek_preview) {
-                    self.core.media.send(MediaCommand::Seek(target));
-                    self.pending_seek = Some((target, self.time));
-                }
-                let y = block.top() + 57.0;
-                number(ui.painter(), Pos2::new(tx, y), Align2::LEFT_CENTER, &format_time(self.seek_preview.unwrap_or(position)), 10.0, VALUE);
-                number(ui.painter(), Pos2::new(block.right(), y), Align2::RIGHT_CENTER, &format_time(duration), 10.0, VALUE);
-            }
-
-            // Buttons centered under the progress bar.
-            let row_w = 3.0 * 30.0 + 2.0 * 10.0;
-            let mut controls = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(Rect::from_min_size(Pos2::new(tx + (tw - row_w) / 2.0, block.bottom() - 30.0), Vec2::new(row_w, 30.0)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            controls.spacing_mut().item_spacing.x = 10.0;
-            for cmd in [MediaCommand::Previous, MediaCommand::PlayPause, MediaCommand::Next] {
-                if media_button(&mut controls, cmd, is_playing, 30.0).clicked() {
-                    self.core.media.send(cmd);
-                }
-            }
         } else {
             self.draw_art(ui, art_rect);
-            let app = if self.core.direct { self.core.direct_app_name() } else { "Spotify".into() };
+            let song = self.now_playing();
+            let (title, artist) = match &song {
+                Some((title, artist, _)) => (title.clone(), artist.clone()),
+                None => {
+                    let app = if self.core.direct { self.core.direct_app_name() } else { "Spotify".into() };
+                    ("Nothing playing".into(), format!("Play a song in {app}"))
+                }
+            };
+            // Centered on the vinyl; a long title takes two rows.
             let p = ui.painter();
-            text(p, Pos2::new(tx, block.center().y - 11.0), Align2::LEFT_CENTER, "Nothing playing", 14.0, TEXT);
-            text_ellipsis(p, Pos2::new(tx, block.center().y + 2.0), &format!("Play a song in {app}"), 12.0, MUTED, tw);
-        }
+            let title = rows(p, &title, TITLE, TEXT, tw, 2);
+            let artist = rows(p, &artist, SMALL, MUTED, tw, if song.is_some() { 1 } else { 2 });
+            let gap = 5.0;
+            let top = art_rect.center().y - (title.size().y + gap + artist.size().y) / 2.0;
+            let below = top + title.size().y + gap;
+            p.galley(Pos2::new(tx, top), title, TEXT);
+            p.galley(Pos2::new(tx, below), artist, MUTED);
 
-        // Perceived loudness of what comes out.
-        let row_y = inner.bottom() - 46.0;
+            if let Some((_, _, is_playing)) = song {
+                // Progress: the requested position stays displayed until the player catches up.
+                let row_y = block.bottom() - 15.0;
+                let (position, duration) = self.timeline();
+                if let Some(duration) = duration {
+                    let bar = Rect::from_min_size(Pos2::new(block.left(), art_rect.bottom() + 8.0), Vec2::new(left_w, 12.0));
+                    if let Some(target) = progress_bar(ui, bar, position, duration, &mut self.seek_preview) {
+                        self.core.media.send(MediaCommand::Seek(target));
+                        self.pending_seek = Some((target, self.time));
+                    }
+                    let p = ui.painter();
+                    number(p, Pos2::new(block.left(), row_y), Align2::LEFT_CENTER, &format_time(self.seek_preview.unwrap_or(position)), CAPTION, VALUE);
+                    number(p, Pos2::new(block.right(), row_y), Align2::RIGHT_CENTER, &format_time(duration), CAPTION, VALUE);
+                }
+                // Buttons between the two times.
+                let row_w = 3.0 * 30.0 + 2.0 * 12.0;
+                let mut controls = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_center_size(Pos2::new(block.center().x, row_y), Vec2::new(row_w, 30.0)))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                controls.spacing_mut().item_spacing.x = 12.0;
+                for cmd in [MediaCommand::Previous, MediaCommand::PlayPause, MediaCommand::Next] {
+                    if media_button(&mut controls, cmd, is_playing, 30.0).clicked() {
+                        self.core.media.send(cmd);
+                    }
+                }
+            }
+        }
         let p = ui.painter();
-        text(p, Pos2::new(inner.left(), row_y), Align2::LEFT_CENTER, "Loudness", 12.0, MUTED);
-        let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
-        number(p, Pos2::new(inner.left() + left_w, row_y), Align2::RIGHT_CENTER, &lufs, 11.0, VALUE);
-
-        // L / R output levels.
-        for (i, ch) in ["L", "R"].iter().enumerate() {
-            let y = inner.bottom() - 23.0 + i as f32 * 17.0;
-            // JetBrains Mono: Space Grotesk's R looks like an A at this size.
-            mono(p, Pos2::new(inner.left(), y - 1.0), Align2::LEFT_CENTER, ch, 11.5, MUTED);
-            let bar = Rect::from_min_size(Pos2::new(inner.left() + 16.0, y - 3.0), Vec2::new(left_w - 70.0, 6.0));
-            level_meter(p, bar, self.out_db[i], 48.0);
-            let v = if self.out_db[i] <= -59.0 { "−∞".to_string() } else { format!("{:.1}", self.out_db[i]) };
-            number(p, Pos2::new(inner.left() + left_w, y), Align2::RIGHT_CENTER, &v, 11.0, VALUE);
-        }
 
         // Spectrum analyzer, with a glow tinted by the cover.
-        let spec = Rect::from_min_max(Pos2::new(inner.left() + left_w + 18.0, inner.top()), inner.right_bottom());
+        let side = Rect::from_min_max(Pos2::new(inner.right() - 40.0, inner.top()), inner.max);
+        let spec = Rect::from_min_max(Pos2::new(inner.left() + left_w + 18.0, inner.top()), Pos2::new(side.left() - 8.0, inner.bottom()));
         p.rect_filled(spec, CornerRadius::same(10), inset_fill());
         let spec_p = p.with_clip_rect(spec.shrink(1.0));
         glow(&spec_p, Pos2::new(spec.center().x, spec.bottom() - 40.0), spec.width() * 0.6, self.halo, radio * (0.25 + self.bass_energy * 1.6));
-        let area = Rect::from_min_max(spec.min + Vec2::new(12.0, 14.0), Pos2::new(spec.right() - 12.0, spec.bottom() - 46.0));
+        let area = Rect::from_min_max(spec.min + Vec2::new(12.0, 38.0), Pos2::new(spec.right() - 12.0, spec.bottom() - 46.0));
         spectrum_bars(&spec_p, area, &self.spectrum, &self.peak_hold, radio, true);
         // Fullscreen visualizer button, in the corner of the spectrum.
         let mut corner = ui.new_child(
@@ -2083,8 +2102,24 @@ impl<'a> RadioApp<'a> {
         for (label, hz) in [("60", 60.0f32), ("250", 250.0), ("1k", 1000.0), ("4k", 4000.0), ("16k", 16000.0)] {
             let f = (hz / 40.0).ln() / (16000.0f32 / 40.0).ln();
             let x = area.left() + bw / 2.0 + (area.width() - bw) * f;
-            mono(&spec_p, Pos2::new(x, spec.bottom() - 6.0), Align2::CENTER_BOTTOM, label, 9.5, MUTED);
+            mark(&spec_p, Pos2::new(x, spec.bottom() - 6.0), Align2::CENTER_BOTTOM, label, MUTED);
         }
+
+        // Perceived loudness.
+        let lufs = if self.lufs > -59.0 { format!("{:.1} LUFS", self.lufs) } else { "— LUFS".to_string() };
+        number(&spec_p, spec.min + Vec2::new(12.0, 21.0), Align2::LEFT_CENTER, &lufs, CAPTION, VALUE);
+
+        // Output levels, apart: they must not look like two more bands.
+        let p = ui.painter();
+        p.rect_filled(side, CornerRadius::same(10), inset_fill());
+        for (i, channel) in ["L", "R"].into_iter().enumerate() {
+            let bar = Rect::from_min_max(side.min + Vec2::new(10.0 + i as f32 * 13.0, 14.0), Pos2::new(side.left() + 17.0 + i as f32 * 13.0, side.bottom() - 26.0));
+            level_meter(p, bar, self.out_db[i], 48.0, radio);
+            mark(p, Pos2::new(bar.center().x, side.bottom() - 6.0), Align2::CENTER_BOTTOM, channel, MUTED);
+        }
+        let db = |v: f32| if v <= -59.0 { "−∞".to_string() } else { format!("{v:.1} dB").replace('-', "−") };
+        let hint = format!("Output level\nLeft {}, right {}", db(self.out_db[0]), db(self.out_db[1]));
+        ui.interact(side, Id::NULL.with("levels"), Sense::hover()).on_hover_text(hint);
     }
 
     fn draw_knobs(&mut self, ui: &mut egui::Ui, dt: f32) {
@@ -2096,8 +2131,8 @@ impl<'a> RadioApp<'a> {
 
         // Two families: tone and dynamics.
         let p = ui.painter();
-        text(p, Pos2::new(rect.left() + PAD, rect.top() + 14.0), Align2::LEFT_TOP, "Tone", 13.0, MUTED);
-        text(p, Pos2::new(x_of(TONE_KNOBS) + 8.0, rect.top() + 14.0), Align2::LEFT_TOP, "Dynamics", 13.0, MUTED);
+        text(p, Pos2::new(rect.left() + PAD, rect.top() + 14.0), Align2::LEFT_TOP, "Tone", BODY, MUTED);
+        text(p, Pos2::new(x_of(TONE_KNOBS) + 8.0, rect.top() + 14.0), Align2::LEFT_TOP, "Dynamics", BODY, MUTED);
         let x = x_of(TONE_KNOBS) - split / 2.0;
         p.line_segment([Pos2::new(x, rect.top() + 16.0), Pos2::new(x, rect.bottom() - 16.0)], Stroke::new(1.0, CARD_BORDER));
 
@@ -2137,10 +2172,10 @@ impl<'a> RadioApp<'a> {
         for (i, label) in labels.iter().enumerate() {
             let x = left.left() + PAD + i as f32 * (col + gap);
             let color = if i == COMP_BANDS { HOT } else { WARM };
-            text(p, Pos2::new(x, left.top() + 45.0), Align2::LEFT_CENTER, label, 11.0, VALUE);
+            text(p, Pos2::new(x, left.top() + 45.0), Align2::LEFT_CENTER, label, CAPTION, VALUE);
             hbar(p, Rect::from_min_size(Pos2::new(x, left.top() + 57.0), Vec2::new(col, 5.0)), self.gr_db[i] / 12.0, color);
             let value = if self.gr_db[i] < 0.05 { "0.0 dB".to_string() } else { format!("−{:.1} dB", self.gr_db[i]) };
-            number(p, Pos2::new(x, left.top() + 77.0), Align2::LEFT_CENTER, &value, 10.5, VALUE);
+            number(p, Pos2::new(x, left.top() + 77.0), Align2::LEFT_CENTER, &value, CAPTION, VALUE);
         }
 
         // Output volume: a slider, the only setting that isn't an effect.
@@ -2150,7 +2185,7 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         let p = ui.painter();
-        number(p, Pos2::new(right.right() - PAD, right.top() + 22.0), Align2::RIGHT_CENTER, &(KNOBS[VOLUME].format)(self.knob_shown[VOLUME]), 11.5, VALUE);
+        number(p, Pos2::new(right.right() - PAD, right.top() + 22.0), Align2::RIGHT_CENTER, &(KNOBS[VOLUME].format)(self.knob_shown[VOLUME]), CAPTION, VALUE);
 
         // Auto volume.
         let y = right.bottom() - 24.0;
@@ -2166,9 +2201,9 @@ impl<'a> RadioApp<'a> {
             self.core.set_settings(s);
         }
         let p = ui.painter();
-        text(p, Pos2::new(right.left() + PAD + 50.0, y), Align2::LEFT_CENTER, "Auto volume", 12.5, if agc { TEXT } else { MUTED });
+        text(p, Pos2::new(right.left() + PAD + 50.0, y), Align2::LEFT_CENTER, "Auto volume", BODY, if agc { TEXT } else { MUTED });
         if agc {
-            number(p, Pos2::new(right.right() - PAD, y), Align2::RIGHT_CENTER, &format!("{:+.1} dB", self.agc_db), 11.5, VALUE);
+            number(p, Pos2::new(right.right() - PAD, y), Align2::RIGHT_CENTER, &format!("{:+.1} dB", self.agc_db), CAPTION, VALUE);
         }
     }
 
@@ -2177,7 +2212,7 @@ impl<'a> RadioApp<'a> {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(66.0, 26.0), Sense::hover());
-                text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, 13.0, MUTED);
+                text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, BODY, MUTED);
                 for &i in indices {
                     self.draw_accent_swatch(ui, i);
                 }
@@ -2322,8 +2357,8 @@ impl<'a> RadioApp<'a> {
             None => ("HzFX".to_string(), if self.core.running() { "Live".to_string() } else { "Not connected".to_string() }),
         };
         let p = ui.painter();
-        text_ellipsis(p, Pos2::new(tx, inner.top() + 4.0), &title, 13.5, TEXT, tw);
-        text_ellipsis(p, Pos2::new(tx, inner.top() + 24.0), &artist, 11.5, MUTED, tw);
+        text_ellipsis(p, Pos2::new(tx, inner.top() + 4.0), &title, BODY, TEXT, tw);
+        text_ellipsis(p, Pos2::new(tx, inner.top() + 24.0), &artist, SMALL, MUTED, tw);
         if now.is_some() {
             let (position, duration) = self.timeline();
             if let Some(duration) = duration {

@@ -65,7 +65,7 @@ pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]
         let x = axes.x(f);
         clip.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, CARD));
         let label = if f >= 1_000.0 { format!("{}k", f / 1_000.0) } else { format!("{f}") };
-        mono(&clip, Pos2::new(x + 3.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, &label, 9.0, MUTED.gamma_multiply(0.7));
+        mark(&clip, Pos2::new(x + 3.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, &label, MUTED.gamma_multiply(0.7));
     }
     let step = if axes.range_db > 12.0 { 6.0 } else { 3.0 };
     let mut db = -axes.range_db + step;
@@ -77,7 +77,7 @@ pub(super) fn draw_graph(p: &egui::Painter, axes: &Axes, spectrum: Option<&[f32]
             Stroke::new(1.0, if zero { CARD_BORDER_HOVER } else { CARD }),
         );
         if !zero {
-            mono(&clip, Pos2::new(rect.left() + 3.0, y - 2.0), Align2::LEFT_BOTTOM, &format!("{db:+.0}"), 9.0, MUTED.gamma_multiply(0.6));
+            mark(&clip, Pos2::new(rect.left() + 3.0, y - 2.0), Align2::LEFT_BOTTOM, &format!("{db:+.0}"), MUTED.gamma_multiply(0.6));
         }
         db += step;
     }
@@ -178,7 +178,7 @@ pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spect
         let r = 8.0 + 2.5 * grow;
         p.circle_filled(pos, r, mix(CARD, c, 0.25 + 0.75 * grow));
         p.circle_stroke(pos, r, Stroke::new(2.0, c));
-        text(&p, pos, Align2::CENTER_CENTER, &(i + 1).to_string(), 10.0, mix(TEXT, on_accent(), grow));
+        text(&p, pos, Align2::CENTER_CENTER, &(i + 1).to_string(), CAPTION, mix(TEXT, on_accent(), grow));
         if active {
             let detail = if has_gain(band.kind) {
                 format!("{} · {:+.1} dB · Q {:.2}", format_freq(band.freq), band.gain_db, band.q)
@@ -189,7 +189,7 @@ pub(super) fn eq_editor(ui: &mut egui::Ui, rect: Rect, eq: &mut FilterSet, spect
         }
     }
     if let Some((pos, detail)) = label {
-        let galley = p.layout_no_wrap(detail, FontId::proportional(11.5), TEXT);
+        let galley = p.layout_no_wrap(detail, FontId::proportional(CAPTION), TEXT);
         let size = galley.size() + Vec2::new(16.0, 8.0);
         let mut at = Pos2::new(pos.x - size.x / 2.0, pos.y - 22.0 - size.y);
         at.x = at.x.clamp(rect.left(), rect.right() - size.x);

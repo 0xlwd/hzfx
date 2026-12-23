@@ -62,8 +62,8 @@ impl RadioApp<'_> {
         p.rect_stroke(rect, r, Stroke::new(1.0 + 0.5 * on, mix(mix(CARD_BORDER, CARD_BORDER_HOVER, hover), accent(), on).gamma_multiply(fade)), StrokeKind::Inside);
 
         let x = rect.left() + 11.0;
-        text(&p, Pos2::new(x, rect.top() + 9.0), Align2::LEFT_TOP, name, 14.0, mix(mix(VALUE, TEXT, hover), TEXT, on).gamma_multiply(fade));
-        text_ellipsis(&p, Pos2::new(x, rect.top() + 28.0), hint, 10.5, mix(MUTED, VALUE, on * 0.6).gamma_multiply(fade), rect.width() - 16.0);
+        text(&p, Pos2::new(x, rect.top() + 9.0), Align2::LEFT_TOP, name, BODY, mix(mix(VALUE, TEXT, hover), TEXT, on).gamma_multiply(fade));
+        text_ellipsis(&p, Pos2::new(x, rect.top() + 28.0), hint, CAPTION, mix(MUTED, VALUE, on * 0.6).gamma_multiply(fade), rect.width() - 16.0);
 
         // Waveform.
         let heights = tone.map_or([0.08; BARS], waveform);

@@ -11,11 +11,23 @@ use crate::params::{CrossfeedMode, FilterSet};
 pub(super) const TABS: [&str; 5] = ["EQ", "Phones", "Presets", "Lyrics", "Settings"];
 
 fn section_title(ui: &mut egui::Ui, title: &str) {
-    ui.label(egui::RichText::new(title).color(MUTED).size(12.5));
+    ui.label(egui::RichText::new(title).color(TEXT).size(TITLE));
+}
+
+/// Title of a section after another one, set apart from it.
+fn next_section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(16.0);
+    section_title(ui, title);
+}
+
+/// Explanation of the setting just above, close to it.
+fn hint(ui: &mut egui::Ui, s: &str) {
+    ui.add_space(-5.0);
+    note(ui, s);
 }
 
 fn note(ui: &mut egui::Ui, s: &str) {
-    ui.label(egui::RichText::new(s).color(MUTED).size(12.0));
+    ui.label(egui::RichText::new(s).color(MUTED).size(SMALL));
 }
 
 impl RadioApp<'_> {
@@ -112,7 +124,7 @@ impl RadioApp<'_> {
             ui.label(
                 egui::RichText::new("Turn off Equalizer APO for these headphones, or the correction is applied twice.")
                     .color(WARM)
-                    .size(12.0),
+                    .size(SMALL),
             );
             ui.horizontal(|ui| {
                 if let Some(path) = &default_apo
@@ -134,8 +146,7 @@ impl RadioApp<'_> {
                     }
                 });
         }
-        ui.add_space(10.0);
-        section_title(ui, "Crossfeed");
+        next_section(ui, "Crossfeed");
         let labels = CrossfeedMode::ALL.map(|m| m.label());
         let current = self.core.settings.crossfeed;
         let w = ui.available_width().min(360.0);
@@ -166,7 +177,7 @@ impl RadioApp<'_> {
                 let dot = if active { accent() } else { TRACK };
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 5.0, dot);
-                ui.label(egui::RichText::new(name).color(if active { TEXT } else { MUTED }).size(14.0));
+                ui.label(egui::RichText::new(name).color(if active { TEXT } else { MUTED }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     delete = window_button_id(ui, key.with("del"), WinButton::Close).on_hover_text("Delete").clicked();
                     apply = pill_button_id(ui, key.with("apply"), "Apply", 96.0, false).clicked();
@@ -198,8 +209,7 @@ impl RadioApp<'_> {
             self.core.delete_custom_preset(i);
         }
 
-        ui.add_space(6.0);
-        section_title(ui, "Save the current settings");
+        next_section(ui, "Save the current settings");
         ui.horizontal(|ui| {
             let width = ui.available_width() - 110.0 - ui.spacing().item_spacing.x;
             let response = text_field(ui, Id::NULL.with("preset_name"), &mut self.new_preset_name, "Preset name", width);
@@ -209,7 +219,7 @@ impl RadioApp<'_> {
                 self.core.save_custom_preset(&name);
             }
         });
-        note(ui, "The volume isn't saved with the preset.");
+        hint(ui, "The volume isn't saved with the preset.");
     }
 
     fn tab_lyrics(&mut self, ui: &mut egui::Ui) {
@@ -249,7 +259,7 @@ impl RadioApp<'_> {
                 Lyrics::Plain(lines) => {
                     note(ui, "These lyrics aren't synced.");
                     for l in lines {
-                        ui.label(egui::RichText::new(l).color(TEXT).size(14.0));
+                        ui.label(egui::RichText::new(l).color(TEXT).size(TITLE));
                     }
                 }
             },
@@ -273,7 +283,7 @@ impl RadioApp<'_> {
                 let on = Some(i) == current;
                 let text = if l.text.is_empty() { "…".to_string() } else { l.text.clone() };
                 // Placeholder color: each line gets its own when drawn.
-                p.layout(text, FontId::proportional(if on { 19.0 } else { 15.5 }), Color32::PLACEHOLDER, width)
+                p.layout(text, FontId::proportional(if on { 19.0 } else { TITLE }), Color32::PLACEHOLDER, width)
             })
             .collect();
         let gap = 12.0;
@@ -370,9 +380,9 @@ impl RadioApp<'_> {
         #[cfg(windows)]
         if self.core.direct {
             if let Some(status) = self.core.direct_status() {
-                note(ui, &status);
+                hint(ui, &status);
             }
-            note(ui, "Other music apps appear in the list when they're running.");
+            hint(ui, "Other music apps appear in the list when they're running.");
         }
         if pill_button(ui, "Refresh the list", 160.0, false).clicked() {
             self.core.refresh_devices();
@@ -395,10 +405,9 @@ impl RadioApp<'_> {
             }
             ui.label(egui::RichText::new("Separate settings per output").color(TEXT));
         });
-        note(ui, "Each output keeps its own preset, EQ and headphone correction.");
+        hint(ui, "Each output keeps its own preset, EQ and headphone correction.");
 
-        ui.add_space(6.0);
-        section_title(ui, "Auto volume");
+        next_section(ui, "Auto volume");
         let mut s = self.core.settings;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Target").color(TEXT));
@@ -408,15 +417,14 @@ impl RadioApp<'_> {
                 self.core.set_settings(s);
             }
             let (rect, _) = ui.allocate_exact_size(ui.available_size_before_wrap().min(Vec2::new(84.0, 20.0)), Sense::hover());
-            number(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, &format!("{:.1} LUFS", s.agc_target_lufs), 12.0, VALUE);
+            number(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, &format!("{:.1} LUFS", s.agc_target_lufs), CAPTION, VALUE);
         });
-        note(
+        hint(
             ui,
             "The level of every song. Higher is louder and more compressed.",
         );
 
-        ui.add_space(6.0);
-        section_title(ui, "Loudness");
+        next_section(ui, "Loudness");
         ui.horizontal(|ui| {
             let mut s = self.core.settings;
             if toggle(ui, "loudness", &mut s.loudness) {
@@ -425,19 +433,18 @@ impl RadioApp<'_> {
             ui.label(egui::RichText::new("Auto loudness").color(TEXT));
         });
         if cfg!(windows) {
-            note(ui, "Adds the bass and treble your ears lose at low volume.");
+            hint(ui, "Adds the bass and treble your ears lose at low volume.");
             if self.core.settings.loudness {
                 let app = crate::params::app_volume().max(0.01);
                 let volume = self.core.params.system_volume_db.get() + 20.0 * app.log10();
                 let (bass, treble) = crate::dsp::RadioChain::loudness_for(volume);
-                note(ui, &format!("Right now: bass {bass:+.1} dB, treble {treble:+.1} dB"));
+                hint(ui, &format!("Right now: bass {bass:+.1} dB, treble {treble:+.1} dB"));
             }
         } else {
-            note(ui, "Only available on Windows.");
+            hint(ui, "Only available on Windows.");
         }
 
-        ui.add_space(6.0);
-        section_title(ui, "Night");
+        next_section(ui, "Night");
         ui.horizontal(|ui| {
             let mut s = self.core.settings;
             if toggle(ui, "night_auto", &mut s.night_auto) {
@@ -458,10 +465,9 @@ impl RadioApp<'_> {
                 self.core.night_settings_changed();
             }
         });
-        note(ui, "Your own preset comes back in the morning.");
+        hint(ui, "Your own preset comes back in the morning.");
 
-        ui.add_space(6.0);
-        section_title(ui, "Appearance");
+        next_section(ui, "Appearance");
         self.draw_accent_picker(ui);
         if cfg!(windows) {
             ui.horizontal(|ui| {
@@ -474,8 +480,7 @@ impl RadioApp<'_> {
         }
 
         if platform::SUPPORTS_TRAY {
-            ui.add_space(6.0);
-            section_title(ui, "Windows");
+            next_section(ui, "Windows");
             ui.horizontal(|ui| {
                 let mut on = self.core.autostart;
                 if toggle(ui, "autostart", &mut on) {
@@ -483,22 +488,20 @@ impl RadioApp<'_> {
                 }
                 ui.label(egui::RichText::new("Launch with Windows").color(TEXT));
             });
-            note(ui, "HzFX keeps running in the system tray when you close the window.");
+            hint(ui, "HzFX keeps running in the system tray when you close the window.");
         }
 
-        ui.add_space(6.0);
-        section_title(ui, "Shortcuts");
+        next_section(ui, "Shortcuts");
         let shortcuts = [("Space", "Play or pause"), ("← →", "Previous or next song"), ("O", "Radio sound on or off")];
         egui::Grid::new("shortcuts").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
             for (keys, action) in shortcuts {
-                ui.add(egui::Label::new(egui::RichText::new(keys).color(TEXT).size(12.0)).extend());
+                ui.add(egui::Label::new(egui::RichText::new(keys).color(TEXT).size(SMALL)).extend());
                 note(ui, action);
                 ui.end_row();
             }
         });
 
-        ui.add_space(6.0);
-        section_title(ui, "Version");
+        next_section(ui, "Version");
         let update_text = match self.core.updater.state() {
             UpdateState::Checking => "checking for updates…".to_string(),
             UpdateState::UpToDate => "up to date".to_string(),

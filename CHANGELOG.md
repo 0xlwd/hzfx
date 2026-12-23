@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 (2026-12-23)
+
+- The song has more room: larger title, on two rows if needed, and a progress bar over the full width. Loudness and output levels are now next to the spectrum.
+- Side panel: sections are easier to tell apart.
+- Fewer text sizes, and the same digits everywhere.
+
 ## 1.3.1 (2026-12-23)
 
 - Side panel: lists, text field, values and the auto volume slider now match the rest of the app.

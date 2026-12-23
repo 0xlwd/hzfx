@@ -25,7 +25,7 @@ pub(super) fn dropdown(ui: &mut egui::Ui, id: Id, size: Vec2, shown: &str, items
     let hover = ctx.animate_bool_with_time(id, response.hovered(), 0.15);
     let p = ui.painter();
     field_frame(p, rect, hover.max(open), open);
-    let font = if size.y < FIELD_H { 12.0 } else { 13.0 };
+    let font = if size.y < FIELD_H { SMALL } else { BODY };
     text_ellipsis(p, Pos2::new(rect.left() + 13.0, rect.center().y - font * 0.62), shown, font, TEXT, rect.width() - 42.0);
     // Chevron, which turns over when the list is open.
     let c = Pos2::new(rect.right() - 16.0, rect.center().y);
@@ -87,7 +87,7 @@ pub(super) fn text_field(ui: &mut egui::Ui, id: Id, value: &mut String, hint: &s
         let edit = egui::TextEdit::singleline(value)
             .id(id)
             .frame(egui::Frame::NONE)
-            .font(FontId::proportional(13.0))
+            .font(FontId::proportional(BODY))
             .text_color(TEXT)
             .hint_text(egui::RichText::new(hint).color(MUTED))
             .align(Align2::LEFT_CENTER)
@@ -104,7 +104,7 @@ pub(super) fn value_field(ui: &mut egui::Ui, width: f32, enabled: bool, value: e
         accent_selection(ui);
         ui.spacing_mut().interact_size = Vec2::new(width, SMALL_FIELD_H);
         ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
-        ui.style_mut().override_font_id = Some(FontId::proportional(12.0));
+        ui.style_mut().override_font_id = Some(FontId::proportional(SMALL));
         let v = ui.visuals_mut();
         v.extreme_bg_color = TRACK;
         for (w, fill) in [(&mut v.widgets.inactive, SURFACE), (&mut v.widgets.hovered, TRACK), (&mut v.widgets.active, CARD_BORDER_HOVER)] {
