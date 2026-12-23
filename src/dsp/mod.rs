@@ -102,10 +102,14 @@ impl ChannelEq {
     }
 }
 
-/// Spectrum analyzer: one band-pass per band, log-spaced from 40 Hz to 16 kHz.
+/// Spectrum analyzer: two band-passes in a row per band, log-spaced from 40 Hz to 16 kHz.
+/// With a single one, a note also raised the bars far around its own.
 struct Analyzer {
-    bands: [Biquad; SPECTRUM_BANDS],
+    bands: [[Biquad; 2]; SPECTRUM_BANDS],
 }
+
+/// Selectivity of each band-pass: a note between two bands only loses 4 dB.
+const ANALYZER_Q: f32 = 4.0;
 
 impl Analyzer {
     fn new(sr: f32) -> Self {
@@ -113,9 +117,17 @@ impl Analyzer {
         let bands = std::array::from_fn(|i| {
             let t = i as f32 / (SPECTRUM_BANDS - 1) as f32;
             let freq = lo * (hi / lo).powf(t);
-            Biquad::new(Coeffs::bandpass(sr, freq, 2.5))
+            [Biquad::new(Coeffs::bandpass(sr, freq, ANALYZER_Q)); 2]
         });
         Self { bands }
+    }
+
+    /// Raises `levels` to the peak of each band.
+    #[inline]
+    fn process(&mut self, x: f32, levels: &mut [f32; SPECTRUM_BANDS]) {
+        for ([a, b], level) in self.bands.iter_mut().zip(levels) {
+            *level = level.max(b.process(a.process(x)).abs());
+        }
     }
 }
 
@@ -259,6 +271,9 @@ pub struct RadioChain {
     clippers: [OversampledClipper; 2],
     limiter: Limiter,
     analyzer: Analyzer,
+    /// Last value of `Meters::reads`, and samples processed since it changed.
+    reads: u32,
+    unread: usize,
     snapshot: Option<Snapshot>,
     /// Original → radio mix, smoothed to avoid clicks.
     mix: f32,
@@ -314,6 +329,8 @@ impl RadioChain {
             clippers: [OversampledClipper::new(sr), OversampledClipper::new(sr)],
             limiter: Limiter::new(sr, 2.0, 60.0, CEILING_DB),
             analyzer: Analyzer::new(sr),
+            reads: 0,
+            unread: 0,
             snapshot: None,
             mix: 1.0,
             mix_coeff: time_coeff(sr, 15.0),
@@ -416,6 +433,11 @@ impl RadioChain {
         let mut peak = [0f32; 2];
         let mut gr = [0f32; COMP_BANDS + 1];
         let mut spectrum = [0f32; SPECTRUM_BANDS];
+        // Window closed or minimized: the analysis stops after a second.
+        let reads = meters.reads.load(Ordering::Relaxed);
+        self.unread = if reads == self.reads { self.unread.saturating_add(buf.len() / 2) } else { 0 };
+        self.reads = reads;
+        let watched = self.unread < self.sr as usize;
 
         for frame in buf.chunks_exact_mut(2) {
             self.app_gain = self.app_target + self.app_coeff * (self.app_gain - self.app_target);
@@ -498,8 +520,8 @@ impl RadioChain {
             peak[1] = peak[1].max(out_r.abs());
 
             let mono = (out_l + out_r) * 0.5;
-            for (band, level) in self.analyzer.bands.iter_mut().zip(spectrum.iter_mut()) {
-                *level = level.max(band.process(mono).abs());
+            if watched {
+                self.analyzer.process(mono, &mut spectrum);
             }
         }
 
@@ -537,6 +559,40 @@ mod tests {
 
     fn rms(buf: &[f32]) -> f32 {
         (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_note_only_raises_its_own_bars() {
+        let sr = 48_000.0;
+        let mut analyzer = Analyzer::new(sr);
+        let mut levels = [0f32; SPECTRUM_BANDS];
+        for x in sine(sr, 1_000.0, 0.5, 48_000).into_iter().step_by(2).skip(4_800) {
+            analyzer.process(x, &mut levels);
+        }
+        levels.fill(0.0);
+        for x in sine(sr, 1_000.0, 0.5, 48_000).into_iter().step_by(2) {
+            analyzer.process(x, &mut levels);
+        }
+        let high = levels.iter().filter(|&&l| dynamics::lin_to_db(l) > -36.0).count();
+        assert!((2..=7).contains(&high), "{high} bars");
+    }
+
+    #[test]
+    fn no_analysis_when_nobody_looks() {
+        let (params, meters) = (Params::default(), Meters::default());
+        let mut chain = RadioChain::new(48_000);
+        let mut peak = |read: bool| {
+            if read {
+                meters.reads.fetch_add(1, Ordering::Relaxed);
+            }
+            meters.spectrum.iter().for_each(|m| m.set(0.0));
+            chain.process_interleaved(&mut sine(48_000.0, 1_000.0, 0.3, 48_000), &params, &meters);
+            meters.spectrum.iter().map(|m| m.get()).fold(0.0, f32::max)
+        };
+        assert!(peak(true) > 0.01);
+        peak(false);
+        assert_eq!(peak(false), 0.0);
+        assert!(peak(true) > 0.01);
     }
 
     #[test]
@@ -847,6 +903,8 @@ mod bench {
         let mut buf: Vec<f32> = (0..48_000 * seconds * 2).map(|i| ((i as f32) * 0.01).sin() * 0.5).collect();
         let start = std::time::Instant::now();
         for block in buf.chunks_mut(960) {
+            // With the window open.
+            meters.reads.fetch_add(1, Ordering::Relaxed);
             chain.process_interleaved(block, &params, &meters);
         }
         let used = start.elapsed().as_secs_f64();

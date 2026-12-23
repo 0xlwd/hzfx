@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3 (2026-12-23)
+
+- Spectrum: more precise, a note no longer raises the bars around it. Bars rise smoothly and fall faster and faster, and their marks wait at the top.
+- The spectrum is no longer computed when the window is closed or minimized.
+
 ## 1.3.2 (2026-12-23)
 
 - The song has more room: larger title, on two rows if needed, and a progress bar over the full width. Loudness and output levels are now next to the spectrum.

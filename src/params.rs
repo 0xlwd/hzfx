@@ -413,6 +413,8 @@ pub struct Meters {
     pub loudness_bass_db: AtomicF32,
     /// Peak level of each analyzer band (linear).
     pub spectrum: [AtomicF32; SPECTRUM_BANDS],
+    /// Goes up every time the window reads the meters: no analysis when nobody looks.
+    pub reads: AtomicU32,
     /// Measurement of the current song: its number (`Params::track`), its average
     /// loudness before processing (LUFS) and the length measured (s).
     pub track_epoch: AtomicU32,

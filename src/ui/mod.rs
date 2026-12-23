@@ -764,6 +764,40 @@ fn relief_bar(p: &egui::Painter, bar: Rect, color: impl Fn(f32, f32) -> Color32)
     p.add(Shape::mesh(mesh));
 }
 
+/// Movement of a bar of the spectrum: it rises fast but smoothly, then falls faster and
+/// faster. Its mark waits at the top before falling too. From 0 to 1.
+#[derive(Clone, Copy, Default)]
+struct Bar {
+    target: f32,
+    speed: f32,
+    shown: f32,
+    mark: f32,
+    mark_age: f32,
+    mark_speed: f32,
+}
+
+impl Bar {
+    /// Returns the height of the bar and of its mark.
+    fn update(&mut self, level: f32, dt: f32) -> (f32, f32) {
+        self.speed += 6.0 * dt;
+        self.target -= self.speed * dt;
+        if level >= self.target {
+            (self.target, self.speed) = (level, 0.0);
+        }
+        self.target = self.target.max(0.0);
+        self.shown = approach(self.shown, self.target, 45.0, dt);
+        self.mark_age += dt;
+        if self.mark_age > 0.5 {
+            self.mark_speed += 2.0 * dt;
+            self.mark -= self.mark_speed * dt;
+        }
+        if self.shown >= self.mark {
+            (self.mark, self.mark_age, self.mark_speed) = (self.shown, 0.0, 0.0);
+        }
+        (self.shown, self.mark)
+    }
+}
+
 /// Spectrum bars (with reflection and held peaks) in `area`.
 fn spectrum_bars(p: &egui::Painter, area: Rect, levels: &[f32], holds: &[f32], color_t: f32, reflection: bool) {
     let n = levels.len();
@@ -1410,6 +1444,7 @@ pub struct RadioApp<'a> {
     lufs: f32,
     spectrum: [f32; SPECTRUM_BANDS],
     peak_hold: [f32; SPECTRUM_BANDS],
+    bars: [Bar; SPECTRUM_BANDS],
     /// Bass energy, smoothed: makes the ambient glow breathe.
     bass_energy: f32,
     /// Displayed knob values (animated toward the real ones).
@@ -1518,6 +1553,7 @@ impl<'a> RadioApp<'a> {
             lufs: -60.0,
             spectrum: [0.0; SPECTRUM_BANDS],
             peak_hold: [0.0; SPECTRUM_BANDS],
+            bars: [Bar::default(); SPECTRUM_BANDS],
             bass_energy: 0.0,
             knob_shown,
             art,
@@ -1560,7 +1596,7 @@ impl<'a> RadioApp<'a> {
             let f = i as f32 / SPECTRUM_BANDS as f32;
             let wobble = 0.5 + 0.5 * (t * 3.0 + i as f32 * 1.3).sin();
             let slope = 0.25 * (1.0 - f * 0.9) * (0.5 + 0.5 * wobble);
-            s.set(slope * if i < 4 { 0.5 + 0.8 * beat } else { 1.0 });
+            s.set(0.55 * slope * if i < 4 { 0.5 + 0.8 * beat } else { 1.0 });
         }
     }
 
@@ -1580,10 +1616,11 @@ impl<'a> RadioApp<'a> {
         // Sound stopped: no measurement (the last value would stay displayed).
         let lufs = if self.core.running() || self.demo { m.out_lufs.get().max(-60.0) } else { -60.0 };
         self.lufs = approach(self.lufs, lufs, 4.0, dt);
+        // Music has less and less energy toward the treble: a slight slope keeps it readable.
+        let tilt_db = |i: usize| 8.0 * i as f32 / (SPECTRUM_BANDS - 1) as f32;
         for i in 0..SPECTRUM_BANDS {
-            let v = db_frac(lin_to_db(m.spectrum[i].take()), 48.0);
-            self.spectrum[i] = v.max(self.spectrum[i] - 1.6 * dt);
-            self.peak_hold[i] = self.spectrum[i].max(self.peak_hold[i] - 0.35 * dt);
+            let level = db_frac(lin_to_db(m.spectrum[i].take()) + tilt_db(i), 48.0);
+            (self.spectrum[i], self.peak_hold[i]) = self.bars[i].update(level, dt);
         }
         let bass = self.spectrum[..4].iter().sum::<f32>() / 4.0;
         self.bass_energy = approach(self.bass_energy, bass, if bass > self.bass_energy { 30.0 } else { 4.0 }, dt);
@@ -2463,6 +2500,9 @@ impl eframe::App for RadioApp<'_> {
         // Pace: 60 fps when there is sound, less when nothing moves (animations
         // request the frames they need themselves).
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if !minimized {
+            self.core.meters.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let sound = self.demo || self.out_db.iter().any(|&d| d > -55.0) || self.spectrum.iter().any(|&v| v > 0.01);
         let interval = match (minimized, self.core.running(), sound) {
             (true, _, _) => 250,
@@ -2501,6 +2541,23 @@ impl eframe::App for RadioApp<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bars_move_the_same_at_any_frame_rate() {
+        for fps in [30.0, 60.0, 144.0f32] {
+            let dt = 1.0 / fps;
+            let mut bar = Bar::default();
+            // The level is only given on one frame, as after a drum hit.
+            bar.update(1.0, dt);
+            let mut run = |secs: f32| (0..(secs * fps) as usize).map(|_| bar.update(0.0, dt)).fold((0.0, 0.0), |m: (f32, f32), v| (m.0.max(v.0), v.1));
+            let (top, _) = run(0.15);
+            assert!(top > 0.85, "{fps} fps: rises to {top}");
+            let (_, mark) = run(0.2);
+            assert!(mark > 0.85, "{fps} fps: the mark waits, {mark}");
+            run(2.0);
+            assert!(bar.update(0.0, dt).1 < 0.001, "{fps} fps: everything has fallen");
+        }
+    }
 
     #[test]
     fn every_accent_is_offered_once_and_keeps_its_text_readable() {
