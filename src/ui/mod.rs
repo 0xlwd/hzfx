@@ -764,6 +764,38 @@ fn relief_bar(p: &egui::Painter, bar: Rect, color: impl Fn(f32, f32) -> Color32)
     p.add(Shape::mesh(mesh));
 }
 
+/// Raises the whole spectrum in quiet music, so that its loudest bar gets near the top.
+/// Slow enough to keep the beat and short breaks visible.
+#[derive(Clone, Copy)]
+struct AutoRange {
+    /// Loudest bar lately (dB).
+    top_db: f32,
+    gain_db: f32,
+}
+
+impl Default for AutoRange {
+    fn default() -> Self {
+        // Ready for quiet music: it comes down at once if the first song is loud.
+        Self { top_db: Self::TARGET_DB - Self::MAX_DB, gain_db: 0.0 }
+    }
+}
+
+impl AutoRange {
+    const TARGET_DB: f32 = -7.0;
+    const MAX_DB: f32 = 18.0;
+
+    /// `loudest_db`: loudest bar of the frame. Returns the gain (dB).
+    fn update(&mut self, loudest_db: f32, dt: f32) -> f32 {
+        // Silence between two songs: nothing to raise.
+        if loudest_db > -50.0 {
+            self.top_db = loudest_db.max(self.top_db - 4.0 * dt);
+        }
+        let target = (Self::TARGET_DB - self.top_db).clamp(0.0, Self::MAX_DB);
+        self.gain_db = approach(self.gain_db, target, if target < self.gain_db { 8.0 } else { 2.0 }, dt);
+        self.gain_db
+    }
+}
+
 /// Movement of a bar of the spectrum: it rises fast but smoothly, then falls faster and
 /// faster. Its mark waits at the top before falling too. From 0 to 1.
 #[derive(Clone, Copy, Default)]
@@ -1445,6 +1477,7 @@ pub struct RadioApp<'a> {
     spectrum: [f32; SPECTRUM_BANDS],
     peak_hold: [f32; SPECTRUM_BANDS],
     bars: [Bar; SPECTRUM_BANDS],
+    auto_range: AutoRange,
     /// Bass energy, smoothed: makes the ambient glow breathe.
     bass_energy: f32,
     /// Displayed knob values (animated toward the real ones).
@@ -1554,6 +1587,7 @@ impl<'a> RadioApp<'a> {
             spectrum: [0.0; SPECTRUM_BANDS],
             peak_hold: [0.0; SPECTRUM_BANDS],
             bars: [Bar::default(); SPECTRUM_BANDS],
+            auto_range: AutoRange::default(),
             bass_energy: 0.0,
             knob_shown,
             art,
@@ -1618,9 +1652,10 @@ impl<'a> RadioApp<'a> {
         self.lufs = approach(self.lufs, lufs, 4.0, dt);
         // Music has less and less energy toward the treble: a slight slope keeps it readable.
         let tilt_db = |i: usize| 8.0 * i as f32 / (SPECTRUM_BANDS - 1) as f32;
+        let levels: [f32; SPECTRUM_BANDS] = std::array::from_fn(|i| lin_to_db(m.spectrum[i].take()) + tilt_db(i));
+        let gain = self.auto_range.update(levels.into_iter().fold(-120.0, f32::max), dt);
         for i in 0..SPECTRUM_BANDS {
-            let level = db_frac(lin_to_db(m.spectrum[i].take()) + tilt_db(i), 48.0);
-            (self.spectrum[i], self.peak_hold[i]) = self.bars[i].update(level, dt);
+            (self.spectrum[i], self.peak_hold[i]) = self.bars[i].update(db_frac(levels[i] + gain, 48.0), dt);
         }
         let bass = self.spectrum[..4].iter().sum::<f32>() / 4.0;
         self.bass_energy = approach(self.bass_energy, bass, if bass > self.bass_energy { 30.0 } else { 4.0 }, dt);
@@ -2557,6 +2592,17 @@ mod tests {
             run(2.0);
             assert!(bar.update(0.0, dt).1 < 0.001, "{fps} fps: everything has fallen");
         }
+    }
+
+    #[test]
+    fn quiet_music_is_raised_but_not_silence() {
+        let run = |range: &mut AutoRange, db: f32, secs: usize| (0..secs * 60).map(|_| range.update(db, 1.0 / 60.0)).last().unwrap();
+        let mut range = AutoRange::default();
+        assert!(run(&mut range, -4.0, 10) < 0.1, "loud music stays as is");
+        assert!((run(&mut range, -20.0, 15) - 13.0).abs() < 0.5, "quiet music gets near the top");
+        assert!((run(&mut range, -100.0, 30) - 13.0).abs() < 0.5, "a pause changes nothing");
+        assert!(run(&mut range, -40.0, 30) <= AutoRange::MAX_DB);
+        assert!(run(&mut range, -4.0, 1) < 0.1, "back down at once when it gets loud");
     }
 
     #[test]

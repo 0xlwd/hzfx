@@ -512,17 +512,18 @@ impl RadioChain {
             let (out_l, out_r) = self.crossfeed.process(out_l, out_r, crossfeed);
             let (out_l, out_r) = self.headphone.process(out_l, out_r);
             let (out_l, out_r) = self.safety.process(out_l, out_r);
+            // The spectrum ignores the volume (HzFX and app): full bars even when
+            // listening quietly.
+            if watched {
+                let volume = 1.0 + self.mix * (self.out_gain - 1.0);
+                self.analyzer.process((out_l + out_r) * 0.5 / volume, &mut spectrum);
+            }
             let (out_l, out_r) = (out_l * self.app_gain, out_r * self.app_gain);
             self.out_meter.process(out_l, out_r);
             frame[0] = out_l;
             frame[1] = out_r;
             peak[0] = peak[0].max(out_l.abs());
             peak[1] = peak[1].max(out_r.abs());
-
-            let mono = (out_l + out_r) * 0.5;
-            if watched {
-                self.analyzer.process(mono, &mut spectrum);
-            }
         }
 
         // The UI reads these values, resets them and handles the fall of the meters.
@@ -593,6 +594,30 @@ mod tests {
         peak(false);
         assert_eq!(peak(false), 0.0);
         assert!(peak(true) > 0.01);
+    }
+
+    #[test]
+    fn spectrum_ignores_the_volume() {
+        let run = |app: f32, out_db: f32, radio: bool| {
+            let (params, meters) = (Params::default(), Meters::default());
+            params.out_db.set(out_db);
+            params.radio_on.store(radio, Ordering::Relaxed);
+            let mut chain = RadioChain::new(48_000);
+            chain.set_app_volume(app);
+            let mut play = || {
+                meters.reads.fetch_add(1, Ordering::Relaxed);
+                meters.spectrum.iter().chain([&meters.out_peak_l]).for_each(|m| m.set(0.0));
+                chain.process_interleaved(&mut sine(48_000.0, 1_000.0, 0.3 * app, 48_000), &params, &meters);
+            };
+            (0..4).for_each(|_| play());
+            let top = meters.spectrum.iter().map(|m| m.get()).fold(0.0, f32::max);
+            (dynamics::lin_to_db(top), dynamics::lin_to_db(meters.out_peak_l.get()))
+        };
+        for radio in [true, false] {
+            let (loud, quiet) = (run(1.0, 0.0, radio), run(0.1, if radio { -12.0 } else { 0.0 }, radio));
+            assert!((loud.0 - quiet.0).abs() < 0.5, "spectrum: {loud:?} {quiet:?}");
+            assert!(loud.1 - quiet.1 > 19.0, "the output meters still follow it: {loud:?} {quiet:?}");
+        }
     }
 
     #[test]

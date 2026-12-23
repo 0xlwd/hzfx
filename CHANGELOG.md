@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.4 (2026-12-23)
+
+- The spectrum no longer depends on the volume: the bars stay high when you listen quietly, and rise more in quiet music. The L and R meters still show the real output level.
+
 ## 1.3.3 (2026-12-23)
 
 - Spectrum: more precise, a note no longer raises the bars around it. Bars rise smoothly and fall faster and faster, and their marks wait at the top.
