@@ -23,12 +23,17 @@ use std::sync::Arc;
 use platform::PlatformEvent;
 use state::Core;
 
-fn native_options() -> eframe::NativeOptions {
-    let (rgba, size) = icon::rgba(64);
+fn native_options(accent: usize) -> eframe::NativeOptions {
+    // On macOS, the icon of the app bundle is sharper: keep it.
+    let icon = if cfg!(target_os = "macos") {
+        eframe::egui::IconData::default()
+    } else {
+        eframe::egui::IconData { rgba: icon::draw(32, ui::icon_colors(accent)), width: 32, height: 32 }
+    };
     eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("HzFX")
-            .with_icon(Arc::new(eframe::egui::IconData { rgba, width: size, height: size }))
+            .with_icon(Arc::new(icon))
             .with_inner_size([720.0, 798.0])
             .with_min_inner_size([720.0, 480.0])
             // Title bar drawn by the app; transparent background for the rounded corners.
@@ -85,7 +90,7 @@ fn main() {
         if show {
             let result = eframe::run_native(
                 "HzFX",
-                native_options(),
+                native_options(core.accent),
                 Box::new(|cc| Ok(Box::new(ui::RadioApp::new(cc, &mut core)))),
             );
             if let Err(e) = result {

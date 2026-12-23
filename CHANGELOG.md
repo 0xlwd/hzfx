@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2 (2026-12-23)
+
+- New icon: a record whose grooves rise and fade away. In the taskbar and the system tray, it takes the accent color.
+- The play and power buttons are flat again.
+- Blood red is the default color. Yours does not change if you already use HzFX.
+
 ## 1.2.1 (2026-12-22)
 
 - The play and power buttons and the volume handle have some depth too, to go with the knobs.

@@ -134,6 +134,35 @@ fn chosen_accent(index: usize) -> Accent {
     ACCENTS[index % ACCENTS.len()]
 }
 
+/// Accent of the app's official icon (exe, macOS), and the default one: Blood red.
+pub const ICON_ACCENT: usize = 6;
+
+/// Colors of the app's icon with an accent, along the grooves of the record (see
+/// `icon::draw`): the whole gradient, or a plain color with a highlight.
+pub fn icon_colors(index: usize) -> impl Fn(f32) -> [u8; 3] {
+    let a = chosen_accent(index);
+    move |t| {
+        // The stops of Frost are too deep for something this small.
+        let c = if a.material == Material::Ice {
+            mix(a.stops[STOPS / 2], a.main, t / 0.75)
+        } else {
+            at_stop(t / 0.75, |i| a.stops[i])
+        };
+        // Brightest at the foot of the rising lines.
+        let light = if t < 0.75 { ((t - 0.5) / 0.25).max(0.0) } else { 1.0 - 0.55 * (t - 0.75) / 0.25 };
+        let gain = 255.0 / c.r().max(c.g()).max(c.b()).max(1) as f32;
+        let bright = [c.r(), c.g(), c.b()].map(|v| (v as f32 * gain) as u8);
+        // Lightened, a deep red would turn pink.
+        let highlight = if index % ACCENTS.len() == ICON_ACCENT {
+            rgb(0xff3b3b)
+        } else {
+            mix(Color32::from_rgb(bright[0], bright[1], bright[2]), Color32::WHITE, 0.15)
+        };
+        let c = mix(c, highlight, light);
+        [c.r(), c.g(), c.b()]
+    }
+}
+
 /// Displayed accent, animated toward the chosen one (each stop stored as packed RGBA).
 static ACCENT_NOW: [AtomicU32; STOPS] = [const { AtomicU32::new(0xbff23aff) }; STOPS];
 static MAIN_NOW: AtomicU32 = AtomicU32::new(0xbff23aff);
@@ -905,17 +934,14 @@ fn power_button(ui: &mut egui::Ui, on: bool, level: f32) -> egui::Response {
     let t = ease_out_cubic(ctx.animate_bool_with_time(response.id, on, 0.3));
     let hover = ctx.animate_bool_with_time(response.id.with("h"), response.hovered(), 0.15);
     let press = press_feedback(ui, &response, accent());
+    // Room for the whole glow, or it is cut into a square.
     let p = ui.painter_at(rect.expand(26.0));
     let c = rect.center();
     if t > 0.0 {
         glow(&p, c, 34.0 + 10.0 * level, accent(), t * (0.6 + 1.4 * level));
     }
     let disc = Rect::from_center_size(c, Vec2::splat(2.0 * (19.0 + hover) * (1.0 - 0.1 * press)));
-    soft_shadow(&p, c, disc.width() / 2.0, 0.6);
     accent_fill(&p, disc, disc.width() / 2.0, disc, |c| mix(SURFACE, c, t));
-    // Metal and ice already have their own relief.
-    let relief = Relief::now();
-    dome(&p, c, disc.width() / 2.0, 1.0 - 0.7 * t * relief.metal.max(relief.ice));
     let ink = mix(MUTED, on_accent(), t);
     // "Power" glyph: arc open at the top + vertical line.
     arc(&p, c, 8.0, 0.75, 2.0 * PI - 0.75, 2.2, |_| ink);
@@ -1014,15 +1040,12 @@ fn media_button(ui: &mut egui::Ui, cmd: MediaCommand, playing: bool, size: f32) 
     }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
     let press = press_feedback(ui, &response, accent());
-    let main = cmd == MediaCommand::PlayPause;
-    let p = ui.painter_at(rect.expand(if main { 8.0 } else { 2.0 }));
+    let p = ui.painter_at(rect.expand(2.0));
     let c = rect.center();
+    let main = cmd == MediaCommand::PlayPause;
     let s = size / 30.0 * (1.0 - 0.12 * press);
     if main {
-        let radius = (size / 2.0 + hover) * (1.0 - 0.1 * press);
-        soft_shadow(&p, c, radius, 0.6 * (1.0 - 0.6 * press));
-        p.circle_filled(c, radius, mix(TEXT, accent(), hover.max(press)));
-        dome(&p, c, radius, 0.8);
+        p.circle_filled(c, (size / 2.0 + hover) * (1.0 - 0.1 * press), mix(TEXT, accent(), hover.max(press)));
     } else {
         p.circle_filled(c, size / 2.0 * (1.0 - 0.1 * press), TRACK.gamma_multiply(hover.max(press)));
     }
@@ -1209,19 +1232,6 @@ fn soft_shadow(p: &egui::Painter, center: Pos2, radius: f32, lift: f32) {
     let colors = [shadow, shadow, shadow.gamma_multiply(0.55), Color32::TRANSPARENT];
     let radii = [0.0, radius - 3.0 * lift, radius + lift, radius + 7.0 * lift];
     rings(p, center + Vec2::new(2.0, 4.0) * lift, &radii, |i, _| colors[i]);
-}
-
-/// Makes a flat disc look slightly domed: lighter toward the light, darker on the other
-/// side.
-fn dome(p: &egui::Painter, center: Pos2, radius: f32, strength: f32) {
-    rings(p, center, &[0.0, radius * 0.55, radius - 1.2, radius - 0.4, radius + 0.4], |i, a| {
-        let side = (a - vinyl::LIGHT).cos() * [0.0, 0.3, 0.75, 1.3, 0.0][i] * strength;
-        if side > 0.0 {
-            Color32::from_white_alpha((side * 95.0).min(255.0) as u8)
-        } else {
-            Color32::from_black_alpha((-side * 105.0).min(255.0) as u8)
-        }
-    });
 }
 
 /// Thumb of a slider: a small button in brushed silver, lit like the knobs.
@@ -1434,6 +1444,7 @@ pub struct RadioApp<'a> {
     width_anim: Option<(f32, f32, f64)>,
     /// Playback buttons in the taskbar preview (Windows).
     thumbbar: platform::ThumbBar,
+    window_icon: platform::WindowIcon,
     new_preset_name: String,
     /// Animated scrolling of the lyrics (px).
     lyrics_scroll: f32,
@@ -1523,6 +1534,7 @@ impl<'a> RadioApp<'a> {
             vinyl: vinyl::VinylTextures::new(&cc.egui_ctx),
             vinyl_speed: 0.0,
             thumbbar: platform::ThumbBar::new(),
+            window_icon: platform::WindowIcon::new(),
             new_preset_name: String::new(),
             lyrics_scroll: 0.0,
             visualizer_since: 0.0,
@@ -2453,6 +2465,7 @@ impl eframe::App for RadioApp<'_> {
         self.step_vinyl(frame_dt);
         let playing = self.demo || self.core.media.with(|np| np.is_some_and(|n| n.playing));
         self.thumbbar.update(frame, playing);
+        self.window_icon.update(frame, self.core.accent);
         if let Some(cmd) = platform::take_thumb_click() {
             self.core.media.send(cmd);
         }

@@ -51,7 +51,7 @@ mod windows_impl {
     pub const SUPPORTS_TRAY: bool = true;
 
     pub struct Platform {
-        _tray: TrayIcon,
+        tray: TrayIcon,
         open_id: tray_icon::menu::MenuId,
         quit_id: tray_icon::menu::MenuId,
         radio_item: CheckMenuItem,
@@ -175,12 +175,9 @@ mod windows_impl {
             let menu = Menu::with_items(&[&open, &radio_item, &PredefinedMenuItem::separator(), &quit])
                 .map_err(|e| e.to_string())?;
 
-            let (rgba, size) = crate::icon::rgba(32);
-            let icon = Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())?;
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_tooltip("HzFX")
-                .with_icon(icon)
                 .with_menu_on_left_click(false)
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -189,12 +186,21 @@ mod windows_impl {
             let show_event = unsafe { CreateEventW(null(), 0, 0, wide(SHOW_EVENT_NAME).as_ptr()) };
 
             Ok(Self {
-                _tray: tray,
+                tray,
                 open_id: open.id().clone(),
                 quit_id: quit.id().clone(),
                 radio_item,
                 show_event,
             })
+        }
+
+        /// Icon in the system tray, in the color of the accent.
+        pub fn set_icon(&self, accent: usize) {
+            let size = small_icon_size();
+            let rgba = crate::icon::draw(size, crate::ui::icon_colors(accent));
+            if let Ok(icon) = Icon::from_rgba(rgba, size, size) {
+                let _ = self.tray.set_icon(Some(icon));
+            }
         }
 
         pub fn set_radio_checked(&self, on: bool) {
@@ -385,7 +391,7 @@ mod windows_impl {
                 if self.icons.is_empty() {
                     let size = small_icon_size();
                     for glyph in [Glyph::Previous, Glyph::Play, Glyph::Pause, Glyph::Next] {
-                        self.icons.push(make_icon(glyph, size)?);
+                        self.icons.push(make_icon(&crate::icon::glyph_rgba(glyph, size), size)?);
                     }
                 }
                 let buttons = [
@@ -404,10 +410,7 @@ mod windows_impl {
 
     impl Drop for ThumbBar {
         fn drop(&mut self) {
-            for icon in self.icons.drain(..) {
-                // SAFETY: icons created by us and no longer used.
-                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyIcon(icon) };
-            }
+            destroy_icons(&mut self.icons);
         }
     }
 
@@ -430,6 +433,63 @@ mod windows_impl {
         THUMBBUTTON { dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS, iId: id, iBitmap: 0, hIcon: icon, szTip: sz_tip, dwFlags: THBF_ENABLED }
     }
 
+    /// Icon of the window (taskbar, Alt+Tab) in the color of the accent. The exe and a
+    /// shortcut keep the official one.
+    pub struct WindowIcon {
+        /// Window and accent of the current icons.
+        shown: Option<(isize, usize)>,
+        icons: Vec<HICON>,
+    }
+
+    impl WindowIcon {
+        pub fn new() -> Self {
+            Self { shown: None, icons: Vec::new() }
+        }
+
+        /// To call on every frame: does nothing as long as neither the window nor the
+        /// accent changes.
+        pub fn update(&mut self, window: &impl raw_window_handle::HasWindowHandle, accent: usize) {
+            use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SendMessageW, ICON_BIG, ICON_SMALL, SM_CXICON, WM_SETICON};
+            let Ok(handle) = window.window_handle() else { return };
+            let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw() else { return };
+            let hwnd = w.hwnd.get();
+            if self.shown == Some((hwnd, accent)) {
+                return;
+            }
+            self.shown = Some((hwnd, accent));
+            // SAFETY: simply reads a system metric.
+            let large = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(32, 256) as u32;
+            let mut icons = Vec::new();
+            for (kind, size) in [(ICON_BIG, large), (ICON_SMALL, small_icon_size())] {
+                let rgba = crate::icon::draw(size, crate::ui::icon_colors(accent));
+                // SAFETY: `rgba` holds size × size pixels; message to our own window. The
+                // icon lives until the next change.
+                unsafe {
+                    if let Some(icon) = make_icon(&rgba, size) {
+                        SendMessageW(HWND(hwnd as _), WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize)));
+                        icons.push(icon);
+                    }
+                }
+            }
+            destroy_icons(&mut self.icons);
+            self.icons = icons;
+        }
+    }
+
+    impl Drop for WindowIcon {
+        fn drop(&mut self) {
+            destroy_icons(&mut self.icons);
+        }
+    }
+
+    /// The icons must have been created by us and no longer be used.
+    fn destroy_icons(icons: &mut Vec<HICON>) {
+        for icon in icons.drain(..) {
+            // SAFETY: see above.
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyIcon(icon) };
+        }
+    }
+
     fn small_icon_size() -> u32 {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
         // SAFETY: simply reads a system metric.
@@ -437,14 +497,14 @@ mod windows_impl {
         size.clamp(16, 64) as u32
     }
 
-    /// Windows icon from an RGBA glyph.
+    /// Windows icon from RGBA pixels.
     ///
     /// # Safety
     /// Standard GDI/USER calls; the intermediate bitmaps are freed.
-    unsafe fn make_icon(glyph: Glyph, size: u32) -> Option<HICON> {
+    unsafe fn make_icon(rgba: &[u8], size: u32) -> Option<HICON> {
         use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
         use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
-        let bgra: Vec<u8> = crate::icon::glyph_rgba(glyph, size).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
         // All-zero 1-bit mask: the alpha of the color image is what counts.
         let mask_bits = vec![0u8; (size.div_ceil(16) * 2 * size) as usize];
         unsafe {
@@ -777,6 +837,7 @@ mod fallback {
         pub fn new(_radio_on: bool) -> Result<Self, String> {
             Ok(Self)
         }
+        pub fn set_icon(&self, _accent: usize) {}
         pub fn set_radio_checked(&self, _on: bool) {}
         pub fn poll(&self) -> Option<PlatformEvent> {
             None
@@ -801,6 +862,17 @@ mod fallback {
         }
 
         pub fn update<W>(&mut self, _window: &W, _playing: bool) {}
+    }
+
+    /// Icon of the window in the taskbar: Windows only.
+    pub struct WindowIcon;
+
+    impl WindowIcon {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn update<W>(&mut self, _window: &W, _accent: usize) {}
     }
 
     pub fn take_thumb_click() -> Option<crate::media::MediaCommand> {

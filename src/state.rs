@@ -132,6 +132,7 @@ impl Core {
         if let Some(p) = &core.platform {
             p.set_radio_checked(settings.radio_on);
         }
+        core.update_tray_icon();
         platform::spawn_volume_watcher(core.params.clone());
         // Abrupt close during the direct capture: go back to the cable, to avoid
         // crashing again at every launch.
@@ -524,9 +525,17 @@ impl Core {
         }
     }
 
+    /// The icon of the system tray has the accent color.
+    fn update_tray_icon(&self) {
+        if let Some(p) = &self.platform {
+            p.set_icon(self.accent);
+        }
+    }
+
     pub fn set_accent(&mut self, index: usize) {
         if self.accent != index {
             self.accent = index;
+            self.update_tray_icon();
             self.mark_dirty();
         }
     }
