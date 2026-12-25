@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.5 (2026-12-25)
+
+- Fixed: with a video playing in the browser, HzFX could show the video instead of the Spotify song, or "Nothing playing" in the middle of a song.
+
 ## 1.3.4 (2026-12-23)
 
 - The spectrum no longer depends on the volume: the bars stay high when you listen quietly, and rise more in quiet music. The L and R meters still show the real output level.

@@ -286,13 +286,22 @@ fn app_audible() -> bool {
     now_ms().saturating_sub(APP_SOUND_MS.load(Ordering::Relaxed)) < 1000
 }
 
+/// Is this the id of a web browser's player? Firefox and its relatives use 16
+/// hexadecimal digits ("308046B0AF4A39CB").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_browser(id: &str) -> bool {
+    const NAMES: &[&str] = &["chrome", "msedge", "microsoftedge", "firefox", "mozilla", "brave", "opera", "vivaldi", "thebrowsercompany"];
+    let low = id.to_lowercase();
+    NAMES.iter().any(|n| low.contains(n)) || (id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Picks the player in direct capture. Windows doesn't say which process is behind a
 /// player, and some ids are unreadable (Spotify: "Chromium.X6IA…"). So the app is
 /// recognized:
 /// - by its name in the id;
 /// - otherwise, by a learned id: when the captured app makes sound and only one
 ///   player is playing (or a player starts at the same time as the sound), that
-///   one is the app's.
+///   one is the app's. Never a browser: none of the captured apps is one.
 ///
 /// Without a match: nothing ("Nothing playing"), rather than a video from the
 /// browser.
@@ -304,17 +313,18 @@ struct Pick {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn pick_only_app(states: &[(String, bool)], key: &str, learned: &[String], audible: bool, started_with_sound: Option<usize>) -> Pick {
-    let ours = |id: &String| id.to_lowercase().contains(key) || learned.contains(id);
+fn pick_only_app(states: &[(String, bool)], key: &str, learned: Option<&str>, audible: bool, started_with_sound: Option<usize>) -> Pick {
+    let named = |id: &str| id.to_lowercase().contains(key);
+    let ours = |id: &str| named(id) || (learned == Some(id) && !is_browser(id));
     let mine: Vec<usize> = (0..states.len()).filter(|&i| ours(&states[i].0)).collect();
     if let Some(&i) = mine.iter().find(|&&i| states[i].1).or(mine.first()) {
         return Pick { index: Some(i), learn: None };
     }
     if audible {
-        let playing: Vec<usize> = (0..states.len()).filter(|&i| states[i].1).collect();
+        let playing: Vec<usize> = (0..states.len()).filter(|&i| states[i].1 && !is_browser(&states[i].0)).collect();
         let found = match playing[..] {
             [only] => Some(only),
-            _ => started_with_sound,
+            _ => started_with_sound.filter(|i| playing.contains(i)),
         };
         if let Some(i) = found {
             return Pick { index: Some(i), learn: Some(i) };
@@ -323,46 +333,99 @@ fn pick_only_app(states: &[(String, bool)], key: &str, learned: &[String], audib
     Pick { index: None, learn: None }
 }
 
+/// The player that proves the learned id wrong: the app makes sound while the learned
+/// player is stopped and this one, alone, is playing. Silence proves nothing: songs
+/// have some, and forgetting the right player showed "Nothing playing".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn better_match(states: &[(String, bool)], key: &str, learned: Option<&str>, audible: bool) -> Option<usize> {
+    let learned = learned.filter(|_| audible)?;
+    if states.iter().any(|(id, playing)| id.to_lowercase().contains(key) || (id == learned && *playing)) {
+        return None;
+    }
+    let others: Vec<usize> = (0..states.len()).filter(|&i| states[i].1 && !is_browser(&states[i].0)).collect();
+    match others[..] {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod pick_tests {
-    use super::{pick_only_app, Pick};
+    use super::{better_match, is_browser, pick_only_app, Pick};
+
+    const FIREFOX: &str = "308046B0AF4A39CB";
+    const SPOTIFY: &str = "Chromium.ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const NOTHING: Pick = Pick { index: None, learn: None };
 
     fn s(v: &[(&str, bool)]) -> Vec<(String, bool)> {
         v.iter().map(|(i, p)| (i.to_string(), *p)).collect()
     }
 
+    fn shown(index: usize) -> Pick {
+        Pick { index: Some(index), learn: None }
+    }
+
+    fn learned(index: usize) -> Pick {
+        Pick { index: Some(index), learn: Some(index) }
+    }
+
+    #[test]
+    fn browsers_are_recognized() {
+        for id in [FIREFOX, "Chrome", "Chrome._crx_abc", "MSEdge", "Brave", "Firefox", "Vivaldi.ABC"] {
+            assert!(is_browser(id), "{id}");
+        }
+        for id in [SPOTIFY, "Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "TIDAL", "foobar2000.exe"] {
+            assert!(!is_browser(id), "{id}");
+        }
+    }
+
     #[test]
     fn named_app_wins() {
         let st = s(&[("Firefox", true), ("Spotify.exe", false)]);
-        assert_eq!(pick_only_app(&st, "spotify", &[], false, None), Pick { index: Some(1), learn: None });
+        assert_eq!(pick_only_app(&st, "spotify", None, false, None), shown(1));
     }
 
     #[test]
-    fn browser_alone_is_ignored_when_app_is_silent() {
-        let st = s(&[("308046B0AF4A39CB", true)]);
-        assert_eq!(pick_only_app(&st, "spotify", &[], false, None), Pick { index: None, learn: None });
+    fn a_browser_is_never_the_app() {
+        // Alone, right after Spotify was paused (its sound still counts for a second).
+        let st = s(&[(SPOTIFY, false), (FIREFOX, true)]);
+        assert_eq!(pick_only_app(&st, "spotify", None, true, Some(1)), NOTHING);
+        // Learned by mistake by an earlier version.
+        assert_eq!(pick_only_app(&st, "spotify", Some(FIREFOX), true, None), NOTHING);
+        assert_eq!(pick_only_app(&s(&[(FIREFOX, true)]), "spotify", None, false, None), NOTHING);
     }
 
     #[test]
-    fn learns_the_only_player_while_app_sounds() {
-        let st = s(&[("308046B0AF4A39CB", false), ("Chromium.X6IA", true)]);
-        assert_eq!(pick_only_app(&st, "spotify", &[], true, None), Pick { index: Some(1), learn: Some(1) });
-        let learned = vec!["Chromium.X6IA".to_string()];
-        let paused = s(&[("308046B0AF4A39CB", true), ("Chromium.X6IA", false)]);
-        assert_eq!(pick_only_app(&paused, "spotify", &learned, false, None), Pick { index: Some(1), learn: None });
+    fn learns_the_app_even_during_a_video() {
+        for st in [s(&[(FIREFOX, true), (SPOTIFY, true)]), s(&[(FIREFOX, false), (SPOTIFY, true)])] {
+            assert_eq!(pick_only_app(&st, "spotify", None, true, None), learned(1));
+        }
+        let paused = s(&[(FIREFOX, true), (SPOTIFY, false)]);
+        assert_eq!(pick_only_app(&paused, "spotify", Some(SPOTIFY), false, None), shown(1));
     }
 
     #[test]
-    fn two_players_need_a_matching_start() {
-        let st = s(&[("308046B0AF4A39CB", true), ("Chromium.X6IA", true)]);
-        assert_eq!(pick_only_app(&st, "spotify", &[], true, None), Pick { index: None, learn: None });
-        assert_eq!(pick_only_app(&st, "spotify", &[], true, Some(1)), Pick { index: Some(1), learn: Some(1) });
+    fn two_other_players_need_a_matching_start() {
+        let st = s(&[("Player.A", true), (SPOTIFY, true)]);
+        assert_eq!(pick_only_app(&st, "spotify", None, true, None), NOTHING);
+        assert_eq!(pick_only_app(&st, "spotify", None, true, Some(1)), learned(1));
+    }
+
+    #[test]
+    fn a_wrong_id_is_replaced_only_on_proof() {
+        let st = s(&[("Player.A", false), (SPOTIFY, true), (FIREFOX, true)]);
+        assert_eq!(better_match(&st, "spotify", Some("Player.A"), true), Some(1));
+        // The right player, silent or during a video, is kept.
+        assert_eq!(better_match(&st, "spotify", Some(SPOTIFY), false), None);
+        assert_eq!(better_match(&st, "spotify", Some(SPOTIFY), true), None);
+        let video = s(&[(SPOTIFY, false), (FIREFOX, true)]);
+        assert_eq!(better_match(&video, "spotify", Some(SPOTIFY), true), None);
     }
 }
 
 #[cfg(windows)]
 mod backend {
-    use super::{app_audible, decode_artwork, pick_only_app, MediaCommand, RawTrack, Tracker, ONLY_PREFERRED};
+    use super::{app_audible, better_match, decode_artwork, is_browser, pick_only_app, MediaCommand, RawTrack, Tracker, ONLY_PREFERRED};
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -419,8 +482,8 @@ mod backend {
         learned: Vec<(String, String)>,
         audible: bool,
         sound_started: Option<Instant>,
-        /// Learned player that "plays" while the app stays silent: since when.
-        silent_since: Option<Instant>,
+        /// Another player has been a better match than the learned one: since when.
+        better_since: Option<Instant>,
     }
 
     fn learned_path() -> Option<std::path::PathBuf> {
@@ -434,16 +497,22 @@ mod backend {
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| l.split_once('\t'))
+                // Earlier versions could learn a browser by mistake.
+                .filter(|(_, i)| !is_browser(i))
                 .map(|(k, i)| (k.to_string(), i.to_string()))
                 .collect();
             Self { learned, ..Default::default() }
         }
 
-        fn learned_for(&self, key: &str) -> Vec<String> {
-            self.learned.iter().filter(|(k, _)| k == key).map(|(_, i)| i.clone()).collect()
+        fn learned_for(&self, key: &str) -> Option<String> {
+            self.learned.iter().rfind(|(k, _)| k == key).map(|(_, i)| i.clone())
         }
 
-        fn save(&self) {
+        /// Replaces what was learned for this app.
+        fn learn(&mut self, key: &str, id: &str) {
+            crate::crashlog::log(&format!("media: {key} plays as \"{id}\" (learned)"));
+            self.learned.retain(|(k, _)| k != key);
+            self.learned.push((key.to_string(), id.to_string()));
             if let Some(p) = learned_path() {
                 let text: String = self.learned.iter().map(|(k, i)| format!("{k}\t{i}\n")).collect();
                 let _ = std::fs::write(p, text);
@@ -477,31 +546,20 @@ mod backend {
             }
             follow.audible = audible;
             let sound_is_new = follow.sound_started.is_some_and(|t| t.elapsed() < Duration::from_millis(2500));
-            let learned = follow.learned_for(&key);
-            let pick = pick_only_app(&states, &key, &learned, audible, just_started.filter(|_| audible && sound_is_new));
-            if let Some(i) = pick.learn {
-                let new_id = states[i].0.clone();
-                crate::crashlog::log(&format!("media: {key} plays as \"{new_id}\" (learned)"));
-                follow.learned.push((key.clone(), new_id));
-                follow.save();
-            }
-            // An id learned by mistake (it "plays" but the app stays silent for a long
-            // time) is forgotten. Unless the user muted the sound.
-            let muted = crate::params::app_volume() < 0.001;
-            let wrong = pick.index.filter(|&i| states[i].1 && !audible && !muted && learned.contains(&states[i].0));
-            match wrong {
+            // Learned by mistake: replaced once the proof has lasted a few seconds.
+            match better_match(&states, &key, follow.learned_for(&key).as_deref(), audible) {
                 Some(i) => {
-                    let since = *follow.silent_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() > Duration::from_secs(8) {
-                        let bad = states[i].0.clone();
-                        crate::crashlog::log(&format!("media: \"{bad}\" is not {key} (forgotten)"));
-                        follow.learned.retain(|(k, id)| !(k == &key && id == &bad));
-                        follow.save();
-                        follow.silent_since = None;
-                        return None;
+                    if follow.better_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
+                        follow.learn(&key, &states[i].0);
+                        follow.better_since = None;
                     }
                 }
-                None => follow.silent_since = None,
+                None => follow.better_since = None,
+            }
+            let learned = follow.learned_for(&key);
+            let pick = pick_only_app(&states, &key, learned.as_deref(), audible, just_started.filter(|_| audible && sound_is_new));
+            if let Some(i) = pick.learn {
+                follow.learn(&key, &states[i].0);
             }
             return pick.index.map(|i| sessions[i].clone());
         }
