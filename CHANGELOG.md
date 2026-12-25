@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.6 (2026-12-25)
+
+- The Off / FM / AM / Vintage selector now looks like the scale of a radio tuner: a lit needle slides to the station, and the light goes out on Off. Compact mode has it too.
+
 ## 1.3.5 (2026-12-25)
 
 - Fixed: with a video playing in the browser, HzFX could show the video instead of the Spotify song, or "Nothing playing" in the middle of a song.

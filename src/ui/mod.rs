@@ -8,6 +8,7 @@ mod eq_graph;
 mod fields;
 mod panel;
 mod presets;
+mod selector;
 mod vinyl;
 mod visualizer;
 
@@ -35,8 +36,6 @@ const CARD_BORDER: Color32 = Color32::from_rgb(0x23, 0x26, 0x2b);
 const CARD_BORDER_HOVER: Color32 = Color32::from_rgb(0x34, 0x39, 0x40);
 const SURFACE: Color32 = Color32::from_rgb(0x1f, 0x22, 0x26);
 const TRACK: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
-/// Thumb of a selector on "Off".
-const OFF_THUMB: Color32 = rgb(0x3d434c);
 const TEXT: Color32 = Color32::from_rgb(0xec, 0xee, 0xf1);
 const MUTED: Color32 = Color32::from_rgb(0x84, 0x8b, 0x95);
 /// Digits: lighter than the labels, since they are what people read.
@@ -925,11 +924,6 @@ fn activated(r: &egui::Response) -> bool {
 /// Multi-position selector with a sliding thumb.
 /// `selected` = None: no active choice (the thumb fades out).
 fn segmented(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>) -> Option<usize> {
-    segmented_from(ui, id, size, labels, selected, false)
-}
-
-/// Same, with a gray thumb on the first label when it means "off".
-fn segmented_from(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], selected: Option<usize>, first_is_off: bool) -> Option<usize> {
     let (rect, response) = alloc(ui, size, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
     let p = ui.painter_at(rect);
@@ -939,10 +933,9 @@ fn segmented_from(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], select
 
     let pos = animate_eased(&ctx, id.with("pos"), selected.unwrap_or(0) as f32, 0.32);
     let visible = ctx.animate_bool_with_time(id.with("vis"), selected.is_some(), 0.2);
-    let off = if first_is_off { (1.0 - pos).clamp(0.0, 1.0) } else { 0.0 };
     if visible > 0.0 {
         let thumb = Rect::from_min_size(rect.min + Vec2::new(pos * seg_w, 0.0), Vec2::new(seg_w, size.y)).shrink(3.0);
-        accent_fill(&p, thumb, (size.y - 6.0) / 2.0, thumb, |c| mix(c, OFF_THUMB, off).gamma_multiply(visible));
+        accent_fill(&p, thumb, (size.y - 6.0) / 2.0, thumb, |c| c.gamma_multiply(visible));
     }
 
     let hovered = response.hover_pos().map(|h| ((h.x - rect.left()) / seg_w).floor() as usize);
@@ -958,7 +951,7 @@ fn segmented_from(ui: &mut egui::Ui, id: Id, size: Vec2, labels: &[&str], select
         let under = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * visible;
         let base = if hovered == Some(i) { TEXT } else { MUTED };
         let c = Pos2::new(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
-        text(&p, c, Align2::CENTER_CENTER, label, font_size, mix(base, mix(on_accent(), TEXT, off), under));
+        text(&p, c, Align2::CENTER_CENTER, label, font_size, mix(base, on_accent(), under));
     }
     if response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2089,7 +2082,7 @@ impl<'a> RadioApp<'a> {
         labels.extend(Station::ALL.map(Station::label));
         let s = self.core.settings;
         let current = if s.radio_on { s.station.index() + 1 } else { 0 };
-        if let Some(i) = segmented_from(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &labels, Some(current), true) {
+        if let Some(i) = selector::station_selector(&mut child, Id::NULL.with("mode"), Vec2::new(left_w, 40.0), &labels, current) {
             self.core.choose_station(i.checked_sub(1).map(Station::from_index));
         }
 
@@ -2474,7 +2467,7 @@ impl<'a> RadioApp<'a> {
         right.spacing_mut().item_spacing.x = 4.0;
         let s = self.core.settings;
         let labels = ["Off", s.station.label()];
-        if let Some(i) = segmented_from(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &labels, Some(s.radio_on as usize), true) {
+        if let Some(i) = selector::station_selector(&mut right, Id::NULL.with("mode_mini"), Vec2::new(112.0, 28.0), &labels, s.radio_on as usize) {
             self.core.choose_station((i == 1).then_some(s.station));
         }
         right.add_space(6.0);

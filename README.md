@@ -152,6 +152,7 @@ src/
 ├── ui/            Hand-drawn egui interface, animations
 │   ├── mod.rs         Window, main column, compact mode, fonts
 │   ├── presets.rs     Preset tiles
+│   ├── selector.rs    Station selector (tuner scale)
 │   ├── fields.rs      Lists, text field, values and slider of the side panel
 │   ├── panel.rs       Tabbed side panel
 │   ├── eq_graph.rs    Frequency graph and EQ points
